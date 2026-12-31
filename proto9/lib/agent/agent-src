@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+# agent-src: the `.exec` of an agent source folder S: with no argv it becomes a running agent; with words it shows S's defaults.
+# S/.exec is a stub that runs this file (S/meta.json maps .exec to it). Run with no argv and AOS_PROC_SELF=PROC (what kernel exec does) it becomes a running
+# agent there; `agent ask` is one-shot; `agent llm|system|tools ls [-j]|tools get|hook ls` show S's defaults, read-only
+# ("Read-only defaults" in aos-spec/agent/source); `help` at each level says what it takes ("help" in aos-spec/base/call);
+# anything else (tools call too) exits 2 and does nothing. A failure exits non-0 and says why in English on stdout
+# ("error: " in front); a one-shot ask never exits 3 (1 when its llm fails, the reason on one line; 124 on -t); only a
+# tool or hook link to nothing in the source goes to stderr, a "warning: " line each. An agent that is a kernel too whose
+# registry cannot be read, or whose root another kernel holds (K/kernel/pid), does not start: one "error: " line, exit 1
+# (in its --log if it was exec'd with one, and in its state file, for the kernel over it to say).
+import os, sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_lib as L
+import agent as A
+import kernfacts
+import kernold
+import kernreg
+from agentbase import ASK_TIMEOUT, PROC_ENV, from_check, read_text
+from agent_plug import PlugError
+from agentsave import Unreadable
+from agentsrc import SRC_WORDS, hook_lines, tool_get, tool_jsons, tool_lines
+
+from aos_mt import obj_of_self
+import platpath  # noqa: E402
+S = obj_of_self(sys.argv[0]) or os.path.dirname(os.path.abspath(sys.argv[0]))   # else argv[0] is S/.exec: do not follow the symlink
+os.environ.pop('AOS_OBJ', None)
+os.environ.pop('AOS_OP', None)
+USAGE = ('usage: AOS_PROC_SELF=<absolute proc root> S   (no argv: what kernel exec does)\n'
+         '       S agent ask [--queue] [--from <abs>] [--image <abs>]... [-t S] [-k] [--force] [text...]\n'
+         '       S agent llm | system | tools ls [-j] | tools get <name> | hook ls [-a] | hook <event> ls\n')
+
+
+def src_help(argv):
+    """"help" in aos-spec/base/call at a level of S: "help [word...]" or "<action> help" -> its exit code (the lines on
+    stdout), None for any other call; a word a level does not know raises UsageError (exit 2)."""
+    for k in range(len(argv)):
+        lv = tuple(argv[:k])
+        if lv not in SRC_WORDS:
+            return None
+        rc = L.help_at(argv[k:], SRC_WORDS[lv], sys.stdout, ' '.join(lv), lambda a, lv=lv: src_help(list(lv) + a),
+                       lambda w, lv=lv: lv + (w,) in SRC_WORDS)
+        if rc is not None:
+            return rc
+    return None
+
+
+def warn(d):
+    """A tool or hook link to nothing in S is said on stderr, one "warning: " line each, for the
+    one-shot S commands (the other warnings stay quiet here; the running agent has them all in its status and log)."""
+    for w in d['broken']:
+        sys.stderr.write(f'warning: {w}\n')
+
+
+def not_started(proc, why, leave=True):
+    """Says why the agent on proc does not start, on stdout and (leave) in proc/state for the kernel that started it. -> its exit code."""
+    why = f'agent {proc} not started: {why}'
+    sys.stdout.write(L.err_text(why))
+    sys.stdout.flush()
+    if leave:
+        kernfacts.leave_why(proc, why, os.path.join(proc, 'agent'))
+    return 1
+
+
+def main(argv):
+    if not argv:
+        proc = os.environ.get(PROC_ENV, '')
+        if not platpath.is_abs(proc):
+            sys.stdout.write(L.err_text(f'no argv and no absolute {PROC_ENV}: kernel exec runs me with {PROC_ENV}=<the '
+                                        f'proc\'s root>; by hand use an agent command\n{USAGE}'))
+            return 2
+        try:
+            return A.run(S, proc)
+        except L.HomeUnset as e:      # save.json holds $AOS_HOME/... and AOS_HOME is not an absolute path here: it does not start, the file is left as it is
+            return not_started(proc, f'{proc}/agent/save.json: {e}')
+        except (Unreadable, PlugError) as e:      # save.json or the timer list is there and cannot be read: it does not start, the file is left as it is
+            return not_started(proc, str(e))
+        except (kernreg.Unreadable, kernold.RootTaken) as e:     # its kernel part (as-kernel): it does not start
+            return not_started(proc, f'its kernel part: {e}', not isinstance(e, kernold.RootTaken))      # taken: the state there is the holder's
+    rc = src_help(argv)      # "help" in aos-spec/base/call: a folder run with only help prints and does nothing
+    if rc is not None:
+        return rc
+    if argv[:1] != ['agent'] or len(argv) < 2:
+        sys.stdout.write(L.err_text(USAGE))
+        return 2
+    sub, rest = argv[1], argv[2:]
+    if sub == 'ask':
+        p = L.AP('agent ask')
+        p.add_argument('--queue', action='store_true')
+        p.add_argument('-t', '--timeout', type=float, default=ASK_TIMEOUT)
+        p.add_argument('--from', dest='frm')     # "--from" in aos-spec/agent/from: kept with the message
+        p.add_argument('--image', action='append', default=[])    # "Giving images" in aos-spec/agent/image; a one-shot keeps the copies until the ask is over
+        p.add_argument('--force', action='store_true')      # "ask from inside a round" in aos-spec/agent
+        p.add_argument('-k', '--keep-waiting', action='store_true')   # taken for the same argv as a running ask; a one-shot
+        p.add_argument('text', nargs='*')                              # has no next round, so a failed llm call fails at once
+        a = L.parse_words(p, rest)     # flags among or after the words too ("say" in aos-spec/agent)
+        if a.timeout <= 0:
+            raise L.UsageError('agent ask: -t must be more than 0 seconds')
+        text = read_text(a.text, sys.stdin.buffer if not a.text else None)
+        if not text.strip() and not a.image:
+            raise L.UsageError('agent ask: empty message (give it in argv or on stdin)')
+        if a.frm is not None and from_check(a.frm):
+            rc, msg = from_check(a.frm)
+            sys.stdout.write(L.err_text(msg))
+            return rc
+        warn(A.load_source(S))
+        rc, ans = A.ask_once(S, text, a.queue, a.timeout, os.path.normpath(a.frm) if a.frm else None, a.image, a.force)
+        sys.stdout.write(L.err_text(ans) if rc else ans + '\n')
+        return rc
+    d = A.load_source(S)
+    warn(d)
+    if sub == 'llm' and not rest:
+        print(d['llm_line'])
+        return 0
+    if sub == 'system' and not rest:
+        s = d['system']
+        sys.stdout.write(s if not s or s.endswith('\n') else s + '\n')
+        return 0
+    if sub == 'tools' and rest == ['ls']:
+        sys.stdout.write(tool_lines(d['tools']))
+        return 0
+    if sub == 'tools' and rest in (['ls', '-j'], ['ls', '--json']):     # "tools ls -j" in aos-spec/agent: S agent tools ls -j too
+        sys.stdout.write(tool_jsons(d['tools']))
+        return 0
+    if sub == 'tools' and rest[:1] == ['call']:     # "Read-only defaults" in aos-spec/agent/source: a source has no call
+        sys.stdout.write(L.err_text('agent tools call: an agent source is read-only and runs no tools; start it (kernel '
+                                    'exec) and call the tool on the running agent (nothing done)'))
+        return 2
+    if sub == 'tools' and len(rest) == 2 and rest[0] == 'get':
+        rc, text = tool_get(d['tools'], rest[1])
+        sys.stdout.write(text)
+        return rc
+    if sub == 'hook' and rest and rest[0] == 'ls':
+        p = L.AP('agent hook ls')
+        p.add_argument('-a', '--all', action='store_true')
+        p.add_argument('-l', '--long', action='store_true')
+        a = p.parse_args(rest[1:])
+        sys.stdout.write(hook_lines(d['hooks'], a.all, long=a.long))
+        return 0
+    if sub == 'hook' and rest[1:] in (['ls'], ['ls', '-l'], ['ls', '--long']):
+        sys.stdout.write(hook_lines(d['hooks'], event=rest[0], long=len(rest) == 3))
+        return 0
+    sys.stdout.write(L.err_text(f'unknown call (nothing done): an agent source is read-only here (no set, add, rm); {USAGE}'))
+    return 2
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except L.UsageError as e:
+        sys.stdout.write(L.err_text(str(e)))
+        sys.exit(2)
+    except PlugError as e:
+        sys.stdout.write(L.err_text(str(e)))
+        sys.exit(1)

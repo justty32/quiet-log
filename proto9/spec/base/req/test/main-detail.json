@@ -1,0 +1,10 @@
+{
+  "use_way": "stdin",
+  "_note": "Runs only with --test: base/req on X's caller side against a fake endpoint (req-detail.sh): frames and codes, the first line and stdin, incomplete replies (125), .in/.out, pointer files, not a sock, no falling back.",
+  "requires": [
+    {
+      "argv": [{"$env": "AOS_SPEC", "$path": "test/req-detail.sh"}],
+      "timeout_ms": 9000
+    }
+  ]
+}

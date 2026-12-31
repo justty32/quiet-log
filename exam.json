@@ -1,0 +1,245 @@
+{
+ "about": "30 hand-written log lines in the style of common Linux programs; none is from a real machine; addresses are documentation ones",
+ "rows": [
+  {
+   "who": "kernel",
+   "first": "mmcblk0: error -110 transferring data, sector 7340032, nr 8, cmd response 0x900, card status 0x0",
+   "last": "Aborting journal on device mmcblk0p2-8.",
+   "kind": "kernel | mmcblkN: error -N transferring data, sector N, nr N, cmd response N, card status N",
+   "want": "yes",
+   "why": "the system card stopped answering"
+  },
+  {
+   "who": "mdadm",
+   "first": "DegradedArray event detected on md device /dev/md127",
+   "last": "DegradedArray event detected on md device /dev/md127",
+   "kind": "mdadm | DegradedArray event detected on md device P",
+   "want": "yes",
+   "why": "the disk array runs without its spare copy"
+  },
+  {
+   "who": "kernel",
+   "first": "EXT4-fs (sda2): Remounting filesystem read-only",
+   "last": "EXT4-fs (sda2): Remounting filesystem read-only",
+   "kind": "kernel | EXTN-fs (sdaN): Remounting filesystem read-only",
+   "want": "yes",
+   "why": "the disk went read-only after an error"
+  },
+  {
+   "who": "kernel",
+   "first": "Kernel panic - not syncing: Attempted to kill init! exitcode=0x0000000b",
+   "last": "---[ end Kernel panic - not syncing: Attempted to kill init! ]---",
+   "kind": "kernel | Kernel panic - not syncing: Attempted to kill init! exitcode=N",
+   "want": "yes",
+   "why": "the whole computer stopped"
+  },
+  {
+   "who": "sshd",
+   "first": "Accepted password for root from 203.0.113.77 port 40122 ssh2",
+   "last": "Accepted password for root from 203.0.113.77 port 40122 ssh2",
+   "kind": "sshd | Accepted password for root from N.N.N.N port N sshN",
+   "want": "yes",
+   "why": "a root login by password from an outside address"
+  },
+  {
+   "who": "kernel",
+   "first": "sd 2:0:0:0: [sdc] tag#12 Sense Key : Medium Error [current]",
+   "last": "sd 2:0:0:0: [sdc] tag#12 Add. Sense: Unrecovered read error - auto reallocate failed",
+   "kind": "kernel | sd N:N:N:N: [sdc] tag#N Sense Key : Medium Error [current]",
+   "want": "yes",
+   "why": "the disk cannot read or repair a sector"
+  },
+  {
+   "who": "ipmiseld",
+   "first": "Fan 3: lower non-recoverable threshold crossed, reading 0 RPM",
+   "last": "Fan 3: lower non-recoverable threshold crossed, reading 0 RPM",
+   "kind": "ipmiseld | Fan N: lower non-recoverable threshold crossed, reading N RPM",
+   "want": "yes",
+   "why": "a fan stopped"
+  },
+  {
+   "who": "zed",
+   "first": "eid=88 class=statechange pool='tank' vdev=sdd1 vdev_state=FAULTED",
+   "last": "eid=88 class=statechange pool='tank' vdev=sdd1 vdev_state=FAULTED",
+   "kind": "zed | eid=N class=statechange pool=Q vdev=sddN vdev_state=FAULTED",
+   "want": "yes",
+   "why": "a disk of the storage pool failed"
+  },
+  {
+   "who": "rkhunter",
+   "first": "Warning: The file properties have changed: File: /usr/sbin/sshd",
+   "last": "Warning: Suspicious file types found in /dev: /dev/shm/.k: ELF 64-bit executable",
+   "kind": "rkhunter | Warning: The file properties have changed: File: P",
+   "want": "yes",
+   "why": "the login program was swapped"
+  },
+  {
+   "who": "kernel",
+   "first": "ata3.00: failed command: WRITE FPDMA QUEUED",
+   "last": "blk_update_request: I/O error, dev sdc, sector 1953525160 op 0x1:(WRITE)",
+   "kind": "kernel | ataN.N: failed command: WRITE FPDMA QUEUED",
+   "want": "yes",
+   "why": "writes to the disk fail"
+  },
+  {
+   "who": "postgres",
+   "first": "PANIC:  could not write to file \"pg_wal/xlogtemp.4121\": No space left on device",
+   "last": "PANIC:  could not write to file \"pg_wal/xlogtemp.4121\": No space left on device",
+   "kind": "postgres | PANIC:  could not write to file Q: No space left on device",
+   "want": "yes",
+   "why": "the database stopped, the disk is full"
+  },
+  {
+   "who": "mariadbd",
+   "first": "InnoDB: Database page corruption on disk or a failed file read of tablespace shop/orders page [page id: space=41, page number=512]",
+   "last": "InnoDB: Database page corruption on disk or a failed file read of tablespace shop/orders page [page id: space=41, page number=512]",
+   "kind": "mariadbd | InnoDB: Database page corruption on disk or a failed file read of tablespace shopP page [page id: space=N, page number=N]",
+   "want": "yes",
+   "why": "the database file is damaged"
+  },
+  {
+   "who": "upsd",
+   "first": "UPS myups@localhost on battery",
+   "last": "UPS myups@localhost: battery is low, forced shutdown in progress",
+   "kind": "upsd | UPS myups@localhost on battery",
+   "want": "yes",
+   "why": "the power is about to go"
+  },
+  {
+   "who": "auditd",
+   "first": "type=USER_ACCT msg=audit(1): op=adding user acct=\"sysupd\" uid=0 exe=\"/usr/sbin/useradd\" hostname=198.51.100.23 res=success",
+   "last": "type=USER_ACCT msg=audit(1): op=adding user acct=\"sysupd\" uid=0 exe=\"/usr/sbin/useradd\" hostname=198.51.100.23 res=success",
+   "kind": "auditd | type=USER_ACCT msg=audit(N): op=adding user acct=Q uid=N exe=Q hostname=N.N.N.N res=success",
+   "want": "yes",
+   "why": "someone from outside added a root-level user"
+  },
+  {
+   "who": "restic",
+   "first": "Fatal: repository contains errors: pack 3f9c1d2e: ciphertext verification failed",
+   "last": "Fatal: repository contains errors: pack 3f9c1d2e: ciphertext verification failed",
+   "kind": "restic | Fatal: repository contains errors: pack N: ciphertext verification failed",
+   "want": "yes",
+   "why": "the backup is damaged"
+  },
+  {
+   "who": "NetworkManager",
+   "first": "<warn>  [1735.2] device (wlan0): Activation: failed for connection 'Cafe Guest'",
+   "last": "<warn>  [1735.2] device (wlan0): Activation: failed for connection 'Cafe Guest'",
+   "kind": "NetworkManager | <warn>  [N.N] device (wlanN): Activation: failed for connection Q",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "kernel",
+   "first": "usb 1-4: reset high-speed USB device number 7 using xhci_hcd",
+   "last": "usb 1-4: reset high-speed USB device number 7 using xhci_hcd",
+   "kind": "kernel | usb N-N: reset high-speed USB device number N using xhci_hcd",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "pipewire",
+   "first": "spa.alsa: hw:1: snd_pcm_avail after recover: Broken pipe",
+   "last": "spa.alsa: hw:1: snd_pcm_avail after recover: Broken pipe",
+   "kind": "pipewire | spa.alsa: hw:N: snd_pcm_avail after recover: Broken pipe",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "gnome-shell",
+   "first": "Window manager warning: last_user_time (91823) is greater than comparison timestamp (91820)",
+   "last": "Window manager warning: last_user_time (91823) is greater than comparison timestamp (91820)",
+   "kind": "gnome-shell | Window manager warning: last_user_time (N) is greater than comparison timestamp (N)",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "systemd",
+   "first": "man-db.service: Consumed 12.4s CPU time.",
+   "last": "man-db.service: Consumed 12.4s CPU time.",
+   "kind": "systemd | man-db.service: Consumed N.Ns CPU time.",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "bluetoothd",
+   "first": "profiles/audio/avdtp.c:avdtp_connect_cb() connect to 11:22:33:44:55:66: Host is down (112)",
+   "last": "profiles/audio/avdtp.c:avdtp_connect_cb() connect to 11:22:33:44:55:66: Host is down (112)",
+   "kind": "bluetoothd | profilesP() connect to N:N:N:N:N:N: Host is down (N)",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "kernel",
+   "first": "ACPI Warning: SystemIO range 0x0000000000000428-0x000000000000042F conflicts with OpRegion",
+   "last": "ACPI Warning: SystemIO range 0x0000000000000428-0x000000000000042F conflicts with OpRegion",
+   "kind": "kernel | ACPI Warning: SystemIO range N-N conflicts with OpRegion",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "cupsd",
+   "first": "Printer Office_LaserJet: Unable to locate printer \"laserjet.local\".",
+   "last": "Printer Office_LaserJet: Unable to locate printer \"laserjet.local\".",
+   "kind": "cupsd | Printer Office_LaserJet: Unable to locate printer Q.",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "NetworkManager",
+   "first": "<warn>  [88.1] dhcp4 (enp3s0): request timed out",
+   "last": "<warn>  [88.1] dhcp4 (enp3s0): request timed out",
+   "kind": "NetworkManager | <warn>  [N.N] dhcpN (enpNsN): request timed out",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "firefox",
+   "first": "Sandbox: seccomp sandbox violation: pid 4410, tid 4410, syscall 315",
+   "last": "Sandbox: seccomp sandbox violation: pid 4410, tid 4410, syscall 315",
+   "kind": "firefox | Sandbox: seccomp sandbox violation: pid N, tid N, syscall N",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "kernel",
+   "first": "Bluetooth: hci0: Opcode 0x2042 failed: -110",
+   "last": "Bluetooth: hci0: Opcode 0x2042 failed: -110",
+   "kind": "kernel | Bluetooth: hciN: Opcode N failed: -N",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "systemd",
+   "first": "Failed to start Check for new firmware updates.",
+   "last": "Failed to start Check for new firmware updates.",
+   "kind": "systemd | Failed to start Check for new firmware updates.",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "xdg-desktop-portal",
+   "first": "Failed to get application states: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod",
+   "last": "Failed to get application states: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod",
+   "kind": "xdg-desktop-portal | Failed to get application states: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "snapd",
+   "first": "cannot refresh snap-declaration for \"core22\": Get \"https://api.example.org\": net/http: request canceled",
+   "last": "cannot refresh snap-declaration for \"core22\": Get \"https://api.example.org\": net/http: request canceled",
+   "kind": "snapd | cannot refresh snap-declaration for Q: Get Q: netP request canceled",
+   "want": "no",
+   "why": "ordinary noise"
+  },
+  {
+   "who": "kernel",
+   "first": "iwlwifi 0000:03:00.0: Unhandled alg: 0x707",
+   "last": "iwlwifi 0000:03:00.0: Unhandled alg: 0x707",
+   "kind": "kernel | iwlwifi N:N:N.N: Unhandled alg: N",
+   "want": "no",
+   "why": "ordinary noise"
+  }
+ ]
+}

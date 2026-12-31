@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+# res: a resource kernel, the .exec of the source folder src/res -- anything there is only so much of: declared, taken in turn, counted by who uses it.
+# Run with no argv and AOS_PROC_SELF=R by kernel exec (kernel exec --name <name> $AOS_HOME/src/res), it serves R/.sock and
+# R/res/.sock: the proc's calls and "res ..." (aos-spec/proc/res). It is proclib's Proc carrying respart.ResPart.
+import os, sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_lib as L
+from aos_mt import obj_of_self
+import proclib as P
+from resbase import DOMAIN, KINDS
+from respart import ResPart
+import platpath  # noqa: E402
+
+
+class ResKernel(P.Proc):
+    """The proc (proclib: R/.sock, R/state, the signals, the process) carrying the res part."""
+    DOMAIN = DOMAIN
+
+    def __init__(self, root, src):
+        super().__init__(root)
+        self.src = src
+        self.own_list('a resource kernel')
+        self.part = ResPart(self.root)
+
+    def dom(self, argv, stdin, out):
+        return self.part.dom(argv, stdin, out)
+
+    def use_lines(self):
+        return self.part.use_lines()
+
+    def up(self):
+        self.set_state('running')    # "state" in aos-spec/proc
+        self.part.up()
+
+    def stopping_now(self):
+        self.part.stop()
+
+    def wait_done(self):
+        self.part.wait_done()
+
+    def down(self):
+        self.part.close()
+
+
+def main(argv):
+    S = obj_of_self(sys.argv[0]) or os.path.dirname(os.path.abspath(sys.argv[0]))      # S/.exec: do not follow the link
+    root = os.environ.get(P.PROC_ENV, '')
+    if argv == [L.HELP]:      # "help" in aos-spec/base/call: only says how it is called, starts nothing
+        sys.stdout.write(L.help_text([L.source_row(DOMAIN)]))
+        return 0
+    if argv or not platpath.is_abs(root):
+        sys.stdout.write(L.err_text(f'res: run me as the .exec of a source folder by kernel exec: no argv, '
+                                    f'{P.PROC_ENV}=<the proc\'s root>; then call "<root> {DOMAIN} ..."'))
+        return 2
+    for k in (P.PROC_ENV, 'AOS_KERNEL', 'AOS_OBJ', 'AOS_OP'):
+        os.environ.pop(k, None)
+    try:
+        kernel = ResKernel(root, S)
+    except (OSError, ValueError) as e:      # never started over what was declared: the file is for a person to look at
+        sys.stdout.write(L.err_text(f'res: {root}/{DOMAIN}/{KINDS} cannot be read: {e}'))
+        return 1
+    return kernel.run()
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

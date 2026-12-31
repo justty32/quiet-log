@@ -1,0 +1,7 @@
+{
+  "_note": "X answers help to a request (every level takes help).",
+  "use_way": "shell",
+  "requires": [
+    "aos req \"$AOS_OBJ\" help"
+  ]
+}

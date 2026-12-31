@@ -1,0 +1,63 @@
+{
+ "name": "ask",
+ "description": "Ask the user something. Always give topic (which piece of work). What the user already answered is found again without asking; earlier answers of the same topic are shown first (call again with new: true if none of them settles it). A new question goes to the user's queue and the answer comes later as a letter (topic attention), so go on with other work. A remembered answer is never an authorization. If it is small, can be undone and you have a recommendation: do it and use op tell, do not ask. op \"ask\" (default): topic, item, kind, reversible. op \"tell\": you guessed and went on: topic, title. op \"ls\": what is remembered. rm, fix, rule: only for the one who keeps the user's answers.",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "op": {
+    "type": "string",
+    "enum": ["ask", "tell", "ls", "rm", "fix", "rule"]
+   },
+   "topic": {
+    "type": "string",
+    "description": "ask, tell, rule (required), ls: which piece of work; use the same words for the same work"
+   },
+   "kind": {
+    "type": "string",
+    "enum": ["decide", "review", "do", "open"],
+    "description": "ask, rule. decide: pick one of 2 to 4 options (give recommend and why); review: look at something; do: steps only the user can do; open (default): a free question"
+   },
+   "item": {
+    "type": "object",
+    "description": "ask: {\"title\": one line, \"text\": the body, \"options\": [{\"key\",\"text\",\"then\"}], \"recommend\": a key, \"why\", \"steps\": [..], \"detail\": a file path}; in the user's language, the conclusion first"
+   },
+   "reversible": {
+    "type": "boolean",
+    "description": "ask: true only when a wrong choice can be undone later at little cost. Left out or false: the question is an authorization and goes to the user every time"
+   },
+   "new": {
+    "type": "boolean",
+    "description": "ask: true: I have read the earlier answers of this topic and none settles this; queue it"
+   },
+   "level": {
+    "type": "string",
+    "enum": ["high", "normal", "low"]
+   },
+   "by": {
+    "type": "string",
+    "description": "ask: a UTC time like 2026-12-17T04:10:00Z after which the question is no use"
+   },
+   "mark": {
+    "type": "string",
+    "description": "ask, tell: one line saying where to go back to if this turns out wrong (a commit, a file, a heading)"
+   },
+   "title": {
+    "type": "string",
+    "description": "tell: what you guessed and did, one line. rule: the question the rule answers"
+   },
+   "answer": {
+    "type": "string",
+    "description": "fix, rule: the answer"
+   },
+   "options": {
+    "type": "array",
+    "description": "rule: the question's options [{\"key\",\"text\",\"then\"}]"
+   },
+   "n": {
+    "type": "integer",
+    "description": "rm, fix: the number of the remembered answer"
+   }
+  },
+  "additionalProperties": false
+ }
+}

@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# eca-a2a-hook: the Claude Code hook of an eca screen opened with eca-a2a (put in by the --settings file eca open writes).
+# `eca-a2a-hook X`, the hook's JSON on stdin: SessionStart keeps the CLI's session id in X/eca/session.json ("A person
+# switches the conversation in the screen" in aos-spec/agent/eca/claude/session: a /clear in the screen starts another
+# id; `eca-a2a-hook X session`, the hook of a screen without eca-a2a, does only this) and writes the CLI's inbox
+# socket (CLAUDE_CODE_MESSAGING_SOCKET; '' when its name says it is another Claude Code's, inherited); UserPromptSubmit
+# a receipt when the prompt is one of our envelopes ("person": true when it joined a turn aos did not start; no line for any
+# other prompt), Stop the turn's last answer, once it is known that the turn ended there and no other Stop hook made it go on (ecaa2astop), while
+# an eca-llm round waits for it (X/eca/a2a/waiting) or it took in words a stopped round comes back for (X/eca/a2a/put); no line otherwise, StopFailure (the CLI's own
+# error ended the turn) a fail line with the CLI's reason, Interrupt (one Escape stopped a turn) an
+# interrupt line on the same terms, with the turn's prompt_id (as the prompt line has it: a person's Escape on the turn
+# that took the round's words in ends that round, ecaa2arun); one JSON line each into
+# X/eca/a2a/events.jsonl, which starts anew at every SessionStart and at its size limit (ecaa2a.put_event; "Hooks
+# write only what is read" in aos-spec/agent/eca/events). For mail_gate (agent/mail): UserPromptSubmit puts the mark
+# X/eca/busy with its prompt_id (not for a prompt starting with "/": a command of the CLI may run no Stop), the Stop that ends the turn,
+# StopFailure, SessionStart (not the one a compaction causes, source "compact": the turn goes on) and an Interrupt of
+# that same prompt_id take it off, and at that Stop, StopFailure and that Interrupt the event eca_stop {"event", "agent": X,
+# "hook"; "error": true at StopFailure} is emitted on the agent (aos req X agent emit eca_stop; it is not waited for by
+# the agent, and a failure is ignored). PreCompact puts the mark X/eca/a2a/compacting, taken off by PostCompact,
+# SessionStart, UserPromptSubmit, Stop, StopFailure and Interrupt (ecaa2a.working: eca-llm does not count that time
+# against its wait for a receipt). A copy of
+# the conversation moved to the background is not the screen's: nothing is done for it (moved_away). Prints nothing (UserPromptSubmit's stdout would go into the conversation,
+# PreCompact's into the compaction's instructions) and always exits 0 (a hook must never break the CLI).
+# It starts itself again, not waited for, for the work a Stop leaves behind (ecaa2astop.detach): `eca-a2a-hook X _ended <JSON>`
+# emits eca_stop for a kept Stop that was its turn's end, `eca-a2a-hook X _watch <JSON>` watches a kept Stop.
+import json
+import os
+import sys
+import time
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import platpath  # noqa: E402
+import platview  # noqa: E402
+
+
+def mark(A, root, on, prompt=None, only=None):
+    try:
+        return A.mark_busy(root, on, prompt, only)
+    except OSError:
+        return False
+
+
+def compacting(A, root, on):
+    try:
+        A.mark_compacting(root, on)
+    except OSError:
+        pass
+
+
+def emit_stop(A, root, ev):
+    """The turn ended: tell the agent's hooks (mail_gate in agent/mail says the letters it held meanwhile); "error": true when
+    it ended by an error (StopFailure; hook.md in aos-spec/agent/eca/claude)."""
+    import ecaclaude
+    ecaclaude.emit(root, A.STOP_EVENT, dict({'event': A.STOP_EVENT, 'agent': root, 'hook': ev},
+                                            **({'error': True} if ev == 'StopFailure' else {})))
+
+
+def ancestors():
+    """The pids above this hook (its parent, that one's parent, ... 1), from /proc; None when /proc cannot say."""
+    seen, pid = [], os.getppid()
+    while pid > 0 and pid not in seen and len(seen) < 64:
+        seen.append(pid)
+        pid = platview.parent(pid)
+        if pid is None:
+            return None
+    return seen
+
+
+def cli_pid():
+    """The CLI's own pid: what it says in CLAUDE_PID, when that is above this hook (else another Claude Code's, inherited); or None."""
+    pid = os.environ.get('CLAUDE_PID', '')
+    return int(pid) if pid.isdigit() and int(pid) in (ancestors() or ()) else None
+
+
+def moved_away():
+    """Is the CLI that runs this hook a copy moved to the background ("/exit", "move to background": Claude Code goes on there under
+    a new session id, below its own `claude daemon run`, with the screen's --settings and so with this hook)? Seen with 2.1.357."""
+    for pid in ancestors() or ():
+        try:
+            args = platview.argv_text(pid).split(b'\0')[1:4]
+        except OSError:
+            continue
+        if args[:2] == [b'daemon', b'run'] or args[:1] in ([b'bg-pty-host'], [b'bg-spare'], [b'--bg-pty-host'], [b'--bg-spare']):
+            return True
+    return False
+
+
+def own_socket(path):
+    """The inbox socket in our env, if it is the CLI's that runs this hook. Claude Code names its inbox <its pid>.sock
+    (seen with 2.1.346: /run/user/<uid>/cc-socks/<pid>.sock): such a name whose pid is not above this hook is another
+    session's, inherited (a screen started from under a live Claude Code) -> ''. A name of another
+    shape, or no /proc to look in, is kept as it is (eca open already takes the inherited one away, ecalib.FOREIGN_ENV)."""
+    base = os.path.basename(path)
+    if not (base.endswith('.sock') and base[:-5].isdigit()):
+        return path
+    up = ancestors()
+    return path if up is None or int(base[:-5]) in up else ''
+
+
+def left(A, root, word, data):
+    """The work of the process a hook left behind (ecaa2astop.detach)."""
+    if word == '_watch':
+        import ecaa2astop as T
+        if not T.watch(root, *data['kept'], data['began']):
+            return
+    emit_stop(A, root, 'Stop')
+
+
+def main(argv):
+    import ecaa2a as A
+    if len(argv) == 3 and argv[1] in ('_ended', '_watch') and platpath.is_abs(argv[0]):      # no stdin, no moved_away: other parents now
+        left(A, argv[0], argv[1], json.loads(argv[2]))
+        return
+    only = argv[1:] == [A.SESSION_ONLY]     # a screen without eca-a2a: the session id only, no events
+    if not argv or not platpath.is_abs(argv[0]) or (len(argv) != 1 and not only):
+        return
+    p = json.loads(sys.stdin.read() or '{}')
+    if not isinstance(p, dict) or moved_away():      # not the screen's conversation: X goes on with its own, and nothing waits for that copy
+        return
+    ev = p.get('hook_event_name')
+    row, ended = {'at': round(time.time(), 3)}, False
+    if ev in ('PreCompact', 'PostCompact'):     # the compaction mark only: no line, and the busy mark is not theirs
+        compacting(A, argv[0], ev == 'PreCompact')
+        return
+    if ev in ('SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure', 'Interrupt'):     # a compaction that was on is over
+        compacting(A, argv[0], False)
+    import ecaa2astop as T
+    if not only and ev in ('UserPromptSubmit', 'Stop', 'StopFailure', 'Interrupt') or ev == 'SessionStart' and p.get('source') != 'compact':
+        if T.by_hook(argv[0], ev, p):      # a Stop kept until it was known to be its turn's end: it was
+            T.detach(argv[0], '_ended', None)
+    if ev == 'SessionStart':
+        if p.get('source') != 'compact':      # a compaction's: the turn it interrupted goes on
+            mark(A, argv[0], False)      # a CLI just started: no turn of it is running
+        # "A person switches the conversation in the screen" in aos-spec/agent/eca/claude/session: the conversation the
+        # screen is on now is the one the next open and the llm path go on with (a /clear or /resume starts another id)
+        sid = p.get('session_id')
+        try:
+            if isinstance(sid, str) and sid and A.E.read_session(argv[0], 'claude') != sid:
+                A.E.write_session(argv[0], 'claude', sid)
+        except OSError:
+            pass
+        sock = os.environ.get('CLAUDE_CODE_MESSAGING_SOCKET', '')
+        mine = own_socket(sock) if sock else ''
+        row.update(ev='start', socket=mine, session=p.get('session_id'), source=p.get('source'), conv=p.get('transcript_path'))
+        if sock and not mine:
+            row['foreign_socket'] = True     # not kept: not this CLI's (its path is not written)
+    elif ev == 'UserPromptSubmit':
+        prompt, pid = p.get('prompt'), p.get('prompt_id')
+        ack, joined = A.ack_id(prompt), False
+        if not only:
+            try:
+                joined = A.note_starter(argv[0], pid if isinstance(pid, str) else None, ack is not None)
+            except OSError:
+                pass
+        if not (isinstance(prompt, str) and prompt.lstrip().startswith('/')):
+            mark(A, argv[0], True, pid if isinstance(pid, str) else None)
+        row.update(ev='prompt', ack=ack, prompt_id=pid if isinstance(pid, str) else None, **({'person': True} if joined else {}))
+    elif ev == 'Interrupt':          # one Escape ended the turn: no Stop comes (ecaa2aesc.py); a waiting round ends on it
+        # the busy mark (and eca_stop) only when the mark is this turn's: a queued prompt may start the next turn, and
+        # mark it, just before this hook runs (no prompt_id on either side: the mark is left alone); checked and taken
+        # off under the lock the UserPromptSubmit hook puts the mark under (mark_busy)
+        pid = p.get('prompt_id')
+        ended = isinstance(pid, str) and bool(pid) and mark(A, argv[0], False, only=pid)
+        row.update(ev='interrupt', prompt_id=pid if isinstance(pid, str) else None)     # whose turn it was
+    elif ev in ('Stop', 'StopFailure'):
+        kept = ev == 'Stop' and T.begin(argv[0], p, row['at'], cli_pid())
+        if kept:      # does the turn end here, or did another Stop hook block it: seen from outside, once all of them are done
+            T.detach(argv[0], '_watch', {'kept': kept, 'began': time.monotonic()})
+            return
+        mark(A, argv[0], False)      # before the stop line: eca-llm's round ends on it, and the agent is free then
+        text = p.get('last_assistant_message')
+        if ev == 'Stop':
+            row.update(ev='stop', text=text if isinstance(text, str) else '')
+        else:      # no answer: the words the turn took in have failed, with the CLI's own reason
+            pid = p.get('prompt_id')
+            row.update(ev='fail', why=A.fail_why(p), prompt_id=pid if isinstance(pid, str) else None)
+    else:
+        return
+    if only:
+        return
+    try:
+        if A.wanted(argv[0], row):   # only a line someone reads is written (ecaa2a.wanted, put_event)
+            A.put_event(argv[0], row)
+    finally:
+        if ev in ('Stop', 'StopFailure') or ev == 'Interrupt' and ended:
+            emit_stop(A, argv[0], ev)
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except Exception:      # noqa: BLE001 -- the CLI must not see a failing hook
+        pass
+    sys.exit(0)

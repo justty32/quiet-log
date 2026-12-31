@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# goal_done: the tool that `agent goal set` adds ("goal set" in aos-spec/agent/goal): the model calls it to say the goal is done.
+# It calls `$AOS_AGENT_SELF agent goal done` (AOS_AGENT_SELF = the root of the agent that called this tool, "Calling a tool" in aos-spec/agent).
+import json, os, subprocess, sys
+if sys.argv[1:] == ['tooldef']:
+    print(json.dumps({'name': 'goal_done', 'description': 'Call this when the current goal is done.',
+                      'inputSchema': {'type': 'object', 'properties': {}}}))
+    sys.exit(0)
+me = os.environ.get('AOS_AGENT_SELF')
+if not me:
+    print('goal_done: no AOS_AGENT_SELF (only an agent calling its tool sets it; who called me?)')
+    sys.exit(1)
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import platproc  # noqa: E402
+aos = aos_path.prog('aos')
+r = subprocess.run(platproc.argv_of(aos, ['req', me, 'agent', 'goal', 'done']), stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=295)      # covers the longest check (-t 280) under a tool's 300 s
+out = r.stdout.decode()
+bad = r.returncode != 0      # aos req exits with the N of the reply's trailer, over .sock too
+print('goal_done failed: ' + out.strip() if bad else 'goal marked done')
+sys.exit(1 if bad else 0)

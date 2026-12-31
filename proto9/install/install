@@ -1,0 +1,102 @@
+#!/bin/bash
+# install: copies the programs (proto9/lib) and the shipped source folders (proto9/src) into a new $AOS_HOME laid out
+# as proto9/spec/base/home says: bin/ lib/ src/ tool/ doc/ spec/ (and iface, a link to spec/ for old paths).
+# Everything is copied (no link back into the repo); links made here are relative and stay inside the tree, so the
+# tree can be moved or the repo removed.
+# Also the base tool pack (proto9/tool: tool/base/, lib/aos_tool/), the eca source folder src/eca-claude, the fsm
+# source folders src/fsm-text, src/fsm-image (carries image) and src/fsm-image-gen (image too, a model that draws; on an llm kernel given at start:
+# --env AOS_LLM_KERNEL=<its root>), the agent's handbook doc/handbook/ (doc/agent.md is a link to its readme.md),
+# the specs in spec/ (a copy of proto9/spec as it is) and the start/stop commands aos-boot, aos-shutdown
+# (in lib/proc/kernel/), aos-mount, aos-unmount with the p9ft they run (proto9/tool/p9ft, in lib/p9ft/), and the port
+# program (proto9/tool/peer, in lib/peer/: peer, its modules, the template eca-peer/ and aos-peer-setup, which sets a port up),
+# the blueprint tool (proto9/tool/blueprint, in lib/blueprint/: aos-blueprint and its modules, not its docs/),
+# the eca kernel (src/eca-kernel; bin/aos-eca-kernel) and aos-eca-run, and the resource kernel (src/res) and aos-res-run.
+# proto9/example/ (example source folders) is not installed, but for its tools: example/tool/ goes to tool/demo/.
+# bin/ links to each command, every name there aos or starting with aos- (aos-kernel to the one file kernel under lib/);
+# for now the old names without aos- are links to the new ones too (transitional, see proto9/install/docs/01).
+# Nothing of one machine is taken ("No keys or machine settings" in aos-spec/base/home): no notes path, no keys.
+# aos-spec/<path> here means the specs: proto9/spec/<path> in the repo, $AOS_HOME/spec/<path> once installed.
+# usage: install [--commit HASH] <dest>
+#        dest: an absolute or relative path that does not exist yet or is an empty folder; anything else is refused
+#              (exit 2) -- remove the old tree yourself first ("Install" in aos-spec/base/home).
+#        --commit: the commit these files were taken from (give it when you run install from a git archive of that
+#              commit, so nothing uncommitted is in). Without it install asks git about the repo it is in:
+#              HEAD, and "dirty yes" when proto9 has changes not committed; not a git checkout -> "unknown".
+#        What it was installed from goes into doc/installed-from, three lines: "commit <hash|unknown>",
+#        "dirty <no|yes|unknown>", "installed <date -Iseconds>" (to go back, install that commit again).
+# exit: 0 installed, 1 a step failed (the half-made tree is left for you to look at), 2 bad use, 3 installed, but a set
+#       under proto9/tool/ is neither installed nor declared not installed (tool_installed, tool_not_installed).
+set -u
+umask 022
+REPO=$(cd "$(dirname "$(realpath "$0")")/../.." && pwd) || exit 1
+TP=$REPO/proto9/tool                         # the base tool pack
+IN=$REPO/proto9/install                      # this folder: the system texts, the handbook (doc/handbook/)
+LIBD=$REPO/proto9/lib                        # the programs moved out of the prototype, laid out as the spec's domains
+SRC=$REPO/proto9/src                         # the shipped source folders
+EX=$REPO/proto9/example                      # the examples: only their tools are installed (tool/demo/)
+
+# Every folder under proto9/tool/ is either installed or declared not installed here; a new one that is neither is
+# reported at the end (exit 3, the tree itself is complete). Installed: <set>:<where it lands in $D>.
+tool_installed="base:tool/base lib:lib/aos_tool p9ft:lib/p9ft peer:lib/peer blueprint:lib/blueprint"
+tool_not_installed="diagram docs llm lualib quotes speccheck"   # run from the repo, or only docs (llm = llm-setup)
+
+die() { echo "error: install: $1"; exit "${2:-1}"; }      # die <message> [exit code]: the code is not part of the message
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0;; esac
+COMMIT=
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --commit) [ $# -ge 3 ] || die "usage: install [--commit HASH] <dest>" 2
+             COMMIT=$2; shift 2
+             case "$COMMIT" in ''|*[!0-9a-f]*) die "--commit takes a commit hash (hex digits)" 2;; esac;;
+    *) break;;
+  esac
+done
+[ $# -eq 1 ] || die "usage: install [--commit HASH] <dest>  (a new or empty folder; it becomes AOS_HOME)" 2
+D=$1
+if [ -e "$D" ] || [ -L "$D" ]; then
+  [ -d "$D" ] && [ ! -L "$D" ] || die "$D exists and is not a folder; refusing" 2
+  [ -z "$(ls -A "$D")" ] || die "$D is not empty; refusing (remove the old tree yourself, then install again)" 2
+fi
+no_space() { case "$1" in *[[:space:]]*) die "$1 has white space in it; AOS_HOME cannot (\"AOS_HOME\" in aos-spec/base)" 2;; esac; }
+no_space "$(realpath -ms -- "$D")"           # before anything is made: a refusal leaves nothing
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || die "python3 3.10 or newer is needed"
+mkdir -p -- "$D" || die "cannot make $D"
+D=$(cd -- "$D" && pwd) || die "cannot enter $D"
+no_space "$D"
+[ -d "$LIBD" ] && [ -d "$SRC" ] || die "proto9/lib or proto9/src is not there"
+# where the files come from (doc/installed-from): the commit given, else this repo's HEAD when it is a git checkout of
+# its own (not a folder inside some other repo), and whether proto9 has changes not committed (untracked files too)
+if [ -n "$COMMIT" ]; then DIRTY=no
+elif command -v git >/dev/null 2>&1 && [ "$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" = "$REPO" ] \
+     && COMMIT=$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null); then
+  if [ -n "$(git -C "$REPO" status --porcelain -- proto9 2>/dev/null)" ]; then DIRTY=yes; else DIRTY=no; fi
+else COMMIT=unknown; DIRTY=unknown; fi
+
+mkdir -p "$D/bin" "$D/lib" "$D/src" "$D/tool" "$D/doc" "$D/lib/p9ft" "$D/lib/peer" "$D/lib/blueprint" || die "mkdir failed"
+
+# the steps, each a file of its own in this folder, run in this shell (they use D, REPO, TP, IN, LIBD, SRC, EX and die)
+. "$IN/install-copy"      # lib/, the tool packs, src/ with their system texts, doc/, spec/
+. "$IN/install-bin"       # bin/: the links to the commands
+
+# doc/installed-from: what this tree was installed from (see the usage above)
+printf 'commit %s\ndirty %s\ninstalled %s\n' "$COMMIT" "$DIRTY" "$(date -Iseconds)" > "$D/doc/installed-from" \
+  || die "write doc/installed-from failed"
+
+. "$IN/install-end"       # compile the modules, no write permission for others, check proto9/tool/ (sets UNSORTED)
+
+echo "installed: $D"
+echo "from: commit $COMMIT, dirty $DIRTY (written in doc/installed-from)"
+echo "next: in your shell's profile: export AOS_HOME=$D; export PATH=\$AOS_HOME/bin:\$PATH"
+echo "      then aos-boot <root> starts a kernel on <root> (a folder outside AOS_HOME, e.g. ~/aos/run/root),"
+echo "      aos-shutdown <root> stops it (aos-boot --help)"
+echo "to update: aos-shutdown <root>, rm -rf $D, install to $D again, aos-boot <root>"
+echo "note: the shipped llm (src/llm) is FAKE: it only answers echo: <your words>. For real answers you need at least"
+echo "      one of: an OpenAI-compatible API endpoint you can reach (lib/llm/openai-text --url --model --key-file),"
+echo "      or a CLI the eca supports (Claude Code: src/eca-claude; codex, pi, agy: aos-eca-llm <cli>); see proto9/install/docs/02-model.md"
+echo "      The first time its screen is opened (eca open), Claude Code asks whether to trust the folder: attach and"
+echo "      answer once; until then agent ask exits 3."
+if [ -n "$UNSORTED" ]; then
+  echo "warning: install: proto9/tool/ has sets neither installed nor declared not installed:$UNSORTED" >&2
+  echo "         declare each in tool_installed (and copy it) or tool_not_installed in proto9/install/install; the tree itself is complete." >&2
+  exit 3
+fi

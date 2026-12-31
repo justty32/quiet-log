@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+# leave_ask: run by a timer of the butler's: asks the user once a day for the leave time when none was given.
+"""usage: leave_ask      (AOS_AGENT_SELF = the butler)
+
+Hung by hand once: aos req <butler> agent timer add --name leave-ask --every 30m -- '$AOS_HOME/lib/agent/butler/leave_ask'
+Asks (one "attention ask" from the butler, topic leave) only when: today has no leave time and was not asked yet, the
+user's user-state is back since today, and has been for an hour (<butler>/leave-conf.json "ask_after", in seconds).
+The answer comes to the butler as a letter from the user node (topic attention); the butler then calls leave_set.
+Exit 0: asked, or nothing to ask (the line says which). 1: the ask was not taken.
+"""
+import os
+import sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import butlerleave  # noqa: E402
+import platpath  # noqa: E402
+
+NAME = 'leave_ask'
+
+
+def butler():
+    me = os.environ.get('AOS_AGENT_SELF', '')
+    if not platpath.is_abs(me):
+        print(f'{NAME}: error: SelfMissing AOS_AGENT_SELF is not set (the butler runs this as its tool or its timer)')
+        sys.exit(2)
+    return os.path.normpath(me)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:]:
+        print(__doc__.strip())
+        sys.exit(0 if sys.argv[1:] in (['help'], ['-h'], ['--help']) else 2)
+    rc, text = butlerleave.ask(butler())
+    print(text)
+    sys.exit(rc)

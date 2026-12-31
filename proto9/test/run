@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""run: the one test runner of proto9: installs a scratch home, runs fit.sh alone, then the topic files six at a time, and says what did not pass."""
+import argparse, concurrent.futures as cf, os, re, shutil, signal, subprocess, sys, tempfile, time
+
+sys.dont_write_bytecode = True
+from job import SUITE_S, cores, one, say, skipped, stop, total  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SCRATCH = os.path.realpath(os.path.expanduser('~/aos/scratch')) + '/'
+# file: (most lines, seconds it should take); the longest first, fit alone before all
+TOPICS = {'fit.sh': (250, 60), 'ns.sh': (300, 30), 'eca.sh': (300, 30), 'mail.sh': (200, 25), 'agent.sh': (240, 20), 'boot.sh': (220, 20),
+          'kernel.sh': (200, 20), 'install.sh': (110, 15), 'llm.sh': (180, 12), 'limit.sh': (130, 12), 'timer.sh': (100, 10), 'limitrun.sh': (80, 10), 'limitlate.sh': (130, 15),
+          'hook.sh': (100, 8), 'peer.sh': (150, 8), 'guard.sh': (100, 5), 'top.sh': (110, 10),
+          'res.sh': (60, 8)}
+PARALLEL = 6
+# a wait of a fixed length written in a topic file; "kernel sleep NAME" is a word of the product
+FIXED = re.compile(r'(?<!kernel )(?<![\w-])sleep\s+["\']?[$\d.]|\btime\.sleep\(|\bread\b[^|;&]*\s-t')
+SCOPE = ['systemd-run', '--user', '--scope', '-q', '--slice-inherit', '-p', 'MemoryMax=8G', '-p', 'MemorySwapMax=0', '--']
+
+
+def bad_files(names):
+    n = 0
+    for f in names:
+        p = os.path.join(HERE, f)
+        if not os.path.isfile(p):
+            say('FAIL', f, 'no such file')
+            n += 1
+            continue
+        lines = open(p, encoding='utf-8').read().splitlines()
+        if len(lines) > TOPICS[f][0]:
+            say('FAIL', f, f'{len(lines)} lines, at most {TOPICS[f][0]}: take something out first')
+            n += 1
+        for i, l in enumerate(lines, 1):
+            if FIXED.search(l) and not l.lstrip().startswith('#'):
+                say('FAIL', f'{f}:{i}', 'a fixed wait (use wait_for, or "stay" as the program): ' + l.strip()[:120])
+                n += 1
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser(prog='run', description='Exit 0: all passed; 1: something failed, was skipped or left running; 2: bad use.')
+    ap.add_argument('files', nargs='*', help='only these, e.g. guard.sh (default: all)')
+    ap.add_argument('--home', help='an installed home to test (default: install this checkout into the work folder)')
+    ap.add_argument('--work', help='work folder under ~/aos/scratch/ (default: a new one, removed when all passed)')
+    ap.add_argument('--allow-skip', action='store_true', help='a skip is no failure; each case not verified is still named at the end')
+    ap.add_argument('--keep', action='store_true', help='keep the work folder also when all passed')
+    a = ap.parse_args()
+    names = [f if f.endswith('.sh') else f + '.sh' for f in map(os.path.basename, a.files)]
+    if set(names) - set(TOPICS):
+        ap.error('no such test: ' + ' '.join(sorted(set(names) - set(TOPICS))))
+    if a.work and not (os.path.realpath(a.work) + '/').startswith(SCRATCH) or a.home and not (os.path.realpath(a.home) + '/').startswith(SCRATCH):
+        ap.error('--home and --work must be under ' + SCRATCH)
+    scoped = os.environ.pop('T_SCOPED', '')
+    if not scoped:
+        try:
+            can = subprocess.run(SCOPE + ['true'], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            can = False
+        if can:
+            unit = f'--unit=aos-test-{os.getpid()}-{time.time_ns()}'      # its own name: the one it would get is that of a scope we may be in
+            os.execvpe(SCOPE[0], SCOPE[:-1] + [unit, '--', sys.executable, os.path.realpath(__file__)] + sys.argv[1:], dict(os.environ, T_SCOPED='1'))
+        say('SKIP', 'run:memory-cap', 'no systemd user session: nothing holds the tests under 8G')
+        if not a.allow_skip:
+            sys.exit('test: not run (--allow-skip runs it without the cap)')
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    t0 = time.monotonic()
+    os.makedirs(SCRATCH, exist_ok=True)
+    base = os.path.realpath(a.work) if a.work else SCRATCH.rstrip('/')
+    os.makedirs(base, exist_ok=True)
+    work = tempfile.mkdtemp(prefix='t-', dir=base)      # always a new folder: nothing of the person's is removed
+    names = [f for f in TOPICS if f in names or not names]
+    if not bad_files(names):
+        home = os.path.realpath(a.home) if a.home else work + '/home'
+        if not a.home:
+            subprocess.run(['env', '-i', 'HOME=' + os.environ['HOME'], 'PATH=/usr/local/bin:/usr/bin:/bin', HERE + '/../install/install', home],
+                           check=True, stdout=subprocess.DEVNULL, timeout=60)
+        for part, n in ((['fit.sh'], 1), ([f for f in TOPICS if f != 'fit.sh'], min(PARALLEL, cores()))):
+            with cf.ThreadPoolExecutor(n) as ex:
+                for job in [ex.submit(one, f, home, work, t0 + SUITE_S, TOPICS[f][1]) for f in part if f in names]:
+                    job.result()
+    if scoped:
+        cg = '/sys/fs/cgroup' + open('/proc/self/cgroup').read().split('::')[1].strip()
+        until = time.monotonic() + 2      # what was just killed needs a moment to go
+        while (left := set(open(cg + '/cgroup.procs').read().split()) - {str(os.getpid())}) and time.monotonic() < until:
+            time.sleep(0.05)
+        for pid in left:
+            say('FAIL', 'run:left', f'pid {pid} is still in the scope of this run')
+    if not total['PASS']:
+        say('FAIL', 'run', 'nothing passed')
+    if time.monotonic() - t0 > SUITE_S:
+        say('FAIL', 'run', f'over {SUITE_S} s')
+    for s in skipped if a.allow_skip else ():
+        print('NOT VERIFIED ' + s)
+    bad = total['FAIL'] or total['SKIP'] and not a.allow_skip
+    print(f'time: {time.monotonic() - t0:.1f} s' + (f'; work: {work} (kept)' if bad or a.keep else ''))
+    if not (bad or a.keep):
+        shutil.rmtree(work, ignore_errors=True)
+    print('test: {PASS} pass, {FAIL} fail, {SKIP} skipped'.format(**total))
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == '__main__':
+    main()

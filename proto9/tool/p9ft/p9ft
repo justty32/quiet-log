@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+# p9ft: mounts a read-only FUSE tree of an aos kernel's procs (views normals/ and agents/ by default) and serves it until SIGTERM / Ctrl-C, then unmounts.
+import errno, os, signal, sys, threading, time
+
+sys.dont_write_bytecode = True     # nothing written next to the program
+_P = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, _P)
+import ctl, fuselow, mntinfo, rules, tree
+
+USAGE = '''usage: p9ft [--root K] [--have A,B,..] [--nohave Q,K,..] [--view P1,P2,P3=X,..]... [--cache S] MOUNTPOINT
+  Mounts a read-only tree of the aos kernel K (default ~/aos/run/root, or ~/aos/run when only that is a kernel root)
+  on MOUNTPOINT (an empty folder) and serves it in the foreground until SIGTERM or Ctrl-C, then unmounts it.
+  --have A,B     keep only the procs fitting every one of A, B (in every top folder)
+  --nohave Q,K   leave out the procs fitting any one of Q, K (in every top folder)
+  --view P1,P2=X the top folders: P1 has what --have/--nohave keep; P2=X keeps, on top of that, only the procs
+                 fitting X (one interface each). --view may be given more than once. Default: normals,agents=agent
+                 With just one in all (--view P or P=X): no top folders, the mount point is P's tree itself
+  --cache S      keep each folder's list S seconds (default 1; 0 = read the disk every time): a change in the
+                 tree shows at most S seconds later
+  Fits interface N (any name: agent, kernel, eca, webchat, ..), nothing called: registered first -- N is in the
+  "ext" list of X/meta.json (the register, "The list in the instance" in aos-spec/base/ext); else by the folder -- kernel: X/kernel/procs is a folder,
+  any other N: X/N is a folder. A name no proc fits is logged as a warning (probably a typo).
+  A node with "folder" in that list is a plain folder for tidying (aos-spec/other/folder), no proc: its child nodes are
+  the folders right in it. It, and what is right in it, fits only what its own list says.
+  At the top of the tree (of each top folder): @srv, when K/kernel/srv is a folder: the
+  fixed links, as links @real -> K/kernel/srv and NAME -> K/kernel/srv/NAME.
+  A proc left out does not show; the procs under it are lifted up to its place (one whose name is taken there
+  becomes NAME@P, P the proc it was lifted out of). A link back up to a folder on the way is not shown (no loops).
+  In every node folder: the child procs; @state, a read-only copy of its state file; .sock -> its socket; and
+  @real -> the real place: cd @real takes you to the real body -- what you write there is really written.
+  Not listed, found by name: .exec -> its .exec; .decl -> its declaration (a file or a folder); meta.json, a
+  read-only copy of its meta.json; and for each name N in its "ext" list with a folder X/N, an aspect folder N/
+  holding only .exec -> X/N/.exec and .sock -> X/N/.sock (each when there), so aos exec . eca open / aos exec eca
+  open work there. A child proc named N wins (use @real/N).
+  Top folders named as rules work without being declared (not listed by ls), on top of --have/--nohave:
+    have=A,B   nohave=Q   have=A,B,nohave=Q   or the same as 'have=A,B;nohave=Q' (quote it: ; ends a shell command)
+  A bad one (or one naming an interface in both have and nohave) is simply not there.
+  With one --view they go at the top of the mount point with @- in front: @-have=A,B (not listed either).
+  While mounted: p9ft --ctl MOUNTPOINT view [NAME[=SPEC],..] | unview NAME,..   (lists / sets / removes top
+  folders; talks to MOUNTPOINT.ctl, the control socket next to the mount point)
+  With one --view: view NAME[=SPEC] adds @-NAME at the top of the mount point (the name without @-), unview NAME
+  takes it away; view P=X changes what the mount point itself keeps; P itself cannot be taken away.
+  To call a proc from inside its node folder: aos req . agent say "hi"; a shell function for that:
+    say(){ aos req . agent say "$*"; }
+  Stuck? fusermount3 -u MOUNTPOINT   (add -z when a shell still sits inside)'''
+
+
+def log(msg):
+    try:
+        sys.stderr.write(f'p9ft: {time.strftime("%H:%M:%S")} {msg}\n')
+        sys.stderr.flush()
+    except (OSError, ValueError):    # stderr went away (aos-mount reads it only until the mount is up): keep serving
+        pass
+
+
+def control(argv):
+    """p9ft --ctl MOUNTPOINT view|unview ...: ask the p9ft running there."""
+    if len(argv) < 2 or argv[1] not in ('view', 'unview'):
+        print(f'error: usage: p9ft --ctl MOUNTPOINT view [NAME[=SPEC],..] | unview NAME,..')
+        return 2
+    if not argv[0]:
+        print('error: MOUNTPOINT is empty (write . for the current folder)')
+        return 2
+    path = ctl.path_for(argv[0])
+    try:
+        rc, out = ctl.call(path, argv[1:])
+    except (ConnectionRefusedError, FileNotFoundError):
+        print(f'error: no p9ft is running on {os.path.abspath(argv[0])} ({path} does not answer); mount it first')
+        return 1
+    except (OSError, ValueError) as e:      # something may be there: not to be told to mount over it
+        print(f'error: the p9ft on {os.path.abspath(argv[0])} did not answer ({path}: {e}); it may be busy: try again in a little while')
+        return 1
+    sys.stdout.write(out)
+    return rc
+
+
+def main(argv):
+    sys.stdout.reconfigure(errors='surrogateescape')     # a path may not be UTF-8
+    if argv[:1] == ['--ctl']:
+        return control(argv[1:])
+    root, views, rest, have, nohave, ttl = None, [], [], [], [], 1.0
+    it = iter(argv)
+    for a in it:
+        if a in ('-h', '--help'):
+            print(USAGE)
+            return 0
+        if a in ('--root', '--view', '--have', '--nohave', '--cache'):
+            v = next(it, None)
+            if v is None:
+                print(f'error: {a} needs a value\n{USAGE}')
+                return 2
+            if a == '--root':
+                root = v
+            elif a == '--cache':
+                try:
+                    ttl = float(v)
+                except ValueError:
+                    ttl = -1
+                if not 0 <= ttl <= 3600:
+                    print(f'error: --cache: want seconds from 0 to 3600, e.g. --cache 0.5; got "{v}"')
+                    return 2
+            else:
+                try:
+                    if a == '--view':
+                        views += rules.parse_views(v)
+                    else:
+                        (have if a == '--have' else nohave).extend(rules.parse_specs(a, v))
+                except ValueError as e:
+                    print(f'error: {e}')
+                    return 2
+        elif a.startswith('-'):
+            print(f'error: unknown option {a}\n{USAGE}')
+            return 2
+        else:
+            rest.append(a)
+    if len(rest) != 1:
+        print(f'error: give exactly one MOUNTPOINT\n{USAGE}')
+        return 2
+    if not rest[0]:
+        print('error: MOUNTPOINT is empty: nothing mounted (write . for the current folder)')
+        return 2
+    if root is None:       # neither is a kernel root: the first one, for the error below
+        home = os.path.expanduser('~')
+        root = mntinfo.default_root(home) or os.path.join(home, 'aos', 'run', 'root')
+    mnt = os.path.abspath(rest[0])
+    views = views or [('normals', None), ('agents', 'agent')]
+    if len({n for n, _ in views}) != len(views):
+        print('error: --view: two top folders with the same name')
+        return 2
+    both = sorted(set(have) & set(nohave))
+    if both:
+        print(f'error: {",".join(both)} in both --have and --nohave: nothing would be kept')
+        return 2
+    clash = [f'{n}={i}' for n, i in views if i in nohave]
+    if clash:
+        print(f'error: --view {",".join(clash)}: an interface in --nohave would keep nothing')
+        return 2
+    if not os.path.isdir(root):
+        print(f'error: the kernel root {root} is not a folder')
+        return 2
+    st = mntinfo.mounted(mntinfo.place(mnt))     # the table first: a look at a mount that does not answer never returns
+    if st is None:
+        try:
+            os.stat(mnt)
+        except OSError as e:
+            if e.errno == errno.ENOTCONN:
+                st = ('stale', None)
+    if st and st[0] == 'stale':
+        print(f'error: {mnt} is a mount left behind by a p9ft that was killed (Transport endpoint is not connected); '
+              f'take it away first: fusermount3 -u {mnt}')
+        return 1
+    if st and st[0] == 'hung':
+        print(f'error: {mnt} has a p9ft mounted on it that does not answer; take it away first: aos-unmount --lazy {mnt} '
+              f'(or fusermount3 -u -z {mnt})')
+        return 1
+    if st:
+        print(f'error: {mnt} has a p9ft mounted on it already; unmount that first: fusermount3 -u {mnt}')
+        return 1
+    if not os.path.isdir(mnt) or os.listdir(mnt):
+        print(f'error: the mount point {mnt} must be an empty folder')
+        return 2
+    rr, rm = os.path.realpath(root), os.path.realpath(mnt)
+    if rr == rm or rr.startswith(rm + '/') or rm.startswith(rr + '/'):
+        print('error: the mount point and the kernel root must not be inside each other')
+        return 2
+    flat = views[0][0] if len(views) == 1 else None      # one view: the mount point is its tree (no top folders)
+    t = tree.Tree(root, views, mnt, have, nohave, ttl, log, flat, srv='kernel/srv')     # before mounting: realpath(mnt) after it would wait on ourselves
+    t.warn_missing(list(dict.fromkeys(have + nohave + [i for _, i in views if i])))
+    at = mntinfo.place(mnt)     # before mounting, as t above
+    wd, wd_pipe = fuselow.watchdog(at)
+    try:
+        fd = fuselow.mount(mnt)
+    except OSError as e:
+        print(f'error: {e}')
+        os.close(wd_pipe)
+        os.waitpid(wd, 0)
+        return 1
+    num = mntinfo.conn(at)      # this mount's own number: the path alone may later be a newer p9ft's
+    if num is not None:
+        fuselow.set_comm(f'p9ft:{num}')
+        try:
+            os.write(wd_pipe, b'%d\n' % num)
+        except OSError:
+            pass
+    done = threading.Event()
+    state = {'gone': None}
+
+    def unmounter():
+        """Off the serving thread: fusermount3 may look at the mount, and only the serving thread can answer that.
+        The control socket goes first: a lazy unmount below ends the process without reaching the finally."""
+        ctl.stop(cs, ctl.path_for(mnt))
+        if num is None or mntinfo.conn(at) == num:
+            state['gone'] = fuselow.unmount(at)
+        else:                          # ours is off the path already (--lazy): what is there now is not ours
+            state['gone'] = True
+        if not done.wait(3):           # lazily detached and something still holds it: end anyway (the fd closes)
+            log(f'unmounted {mnt} (lazy: something was still in it)')
+            os._exit(0)
+
+    def on_signal(sig, _frame):
+        if not state.get('started'):
+            state['started'] = True
+            threading.Thread(target=unmounter, daemon=True).start()
+
+    try:
+        cs = ctl.serve(ctl.path_for(mnt), t, log, conn=num, at=at)
+    except OSError as e:
+        log(f'warning: no control socket ({e}); view / unview will not work')
+        cs = None
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    vs = ",".join(n + ("=" + i if i else "") for n, i in views) + (" (the mount point itself)" if flat else "")
+    log(f'mounted {mnt} (root {root}; views: {vs}; have: {",".join(have) or "-"}; nohave: {",".join(nohave) or "-"}; '
+        f'cache {ttl:g} s); pid {os.getpid()}')
+    try:
+        fuselow.Server(fd, t).serve(log)       # ends when the mount is gone (ENODEV)
+    finally:
+        done.set()
+        ctl.stop(cs, ctl.path_for(mnt))
+        os.close(fd)
+        os.close(wd_pipe)
+    try:
+        os.waitpid(wd, 0)                 # the watchdog ends once we are done (it sees the mount gone)
+    except OSError:
+        pass
+    if state['gone'] is None:             # the mount went away by itself (someone ran fusermount3 -u)
+        state['gone'] = True
+    log(f'unmounted {mnt}' if state['gone'] else f'could not unmount {mnt}: run fusermount3 -u {mnt}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

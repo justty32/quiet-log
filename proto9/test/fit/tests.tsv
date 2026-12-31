@@ -1,0 +1,19 @@
+# tests.tsv: spec, TAB, the object its test/ checks run on, which they may change.
+agent	ab-agent
+agent	ab-agent2
+agent	am-branch
+agent	am-llm
+agent	am-main
+agent/attention	at2-attention
+agent/timer	agent
+base	proc
+base/cmd	aos-cmd
+base/ext	base-ext
+base/req	proc
+llm/kernel	tl-carrier
+llm/kernel	tl-kernel
+proc	tp-log
+proc	tp-main
+proc/hook	tp-hookd
+proc/kernel	ka-kern
+proc/kernel	kb-carrier

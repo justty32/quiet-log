@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# eca-llm: the eca's llm, a CLI adapter ("CLI adapter" in aos-spec/agent/eca); this entry reads the call, checks it, and picks its path.
+# `eca-llm claude|codex|pi|agy [--bin P] [--no-a2a] [--a2a-wait S] [--eca-kernel K] [--fresh] [--env NAME=VALUE ...]
+# [--merge-settings F] [CLI flags, e.g. --model haiku]`, called as an llm ("stdin",
+# "stdout" in aos-spec/llm: {"system", "history", "tools"} on stdin, one reply {"text"} on stdout): it hands this round's
+# sentences (the agent's "round": "round in the llm call" in aos-spec/agent/park) to the CLI on the agent's conversation
+# and answers with the CLI's last answer, no calls (the CLI calls the agent's tools itself, through aos-mcp = X agent
+# tools call). X = $AOS_AGENT_SELF (extension llm-self); none (a one-shot S agent ask): a conversation of its own that is
+# not kept, no tools. Sentences of the round the screen's CLI has answered already are not asked again (ecallmscreen
+# answered_before). The paths: the screen open ("Blocked while the screen is open" in aos-spec/agent/eca): into it by
+# eca-a2a (ecallmscreen.py) or blocked (codex, pi, --no-a2a, --a2a-unlisted [put in by the agent when its source does
+# not list eca-a2a], or the CLI's own --settings in its flags); agy (ecallmturn.agy, ecaagy.py); else one turn without
+# the screen (ecallmturn.py; Claude Code's run in ecallmclaude.py). The agent's other own flags
+# (agentclaude.llm_run_argv; ones written in the line are dropped): --claude-carried, the eca carries claude;
+# --cli-compact, compact's call is the CLI's /compact (no root: exit 1, no CLI started). Neither is looked up here:
+# without the flags it is plain eca. Pictures ("Images to the CLI adapter" in aos-spec/agent/eca, ecamedia.py): checked
+# first, exit 2 when one cannot go or the CLI takes none. A "system" or a "text" that is no string: exit 2 (oailib.shape_why). Exit 0 answered; 1 the CLI failed (the reason in English
+# on stdout); 2 a bad call.
+import json
+import os
+import sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+sys.path.insert(0, os.path.join(_L, 'llm'))
+import llmhelp  # noqa: E402      # "help" in aos-spec/llm/main
+import ecaclaudellm as CL     # noqa: E402
+import ecalib as E     # noqa: E402
+import ecallmkeep as KP    # noqa: E402
+import ecallmscreen as S      # noqa: E402
+import ecallmslot as SL       # noqa: E402
+import ecallmstream as ST    # noqa: E402
+import ecallmturn as T        # noqa: E402
+import ecamedia as M   # noqa: E402
+from oailib import shape_why      # noqa: E402
+import platpath  # noqa: E402
+import platproc  # noqa: E402
+
+
+def fail(rc, msg):
+    sys.stdout.write(f'error: eca-llm: {msg}\n')
+    return rc
+
+
+def answer(rc, x):
+    """A path's (0, the reply) or (rc, why in English) -> printed on stdout; the exit code."""
+    if rc:
+        return fail(rc, x)
+    sys.stdout.write(json.dumps(x, ensure_ascii=False) + '\n')
+    return 0
+
+
+HELP_ROWS = (
+    ('claude|codex|pi|agy', 'the first word: which CLI answers (required for a call)'),
+    ('--model <name>', 'the CLI\'s own model name, passed to the CLI as it is'),
+    ('--bin <program>', 'agy\'s program, when it is not on PATH'),
+    ('--no-a2a', 'do not hand a round to an open eca screen through eca-a2a (--a2a turns it on)'),
+    ('--a2a-wait <seconds>', 'how long eca-a2a waits for delivery (default 30)'),
+    ('--eca-kernel <root>', 'the eca kernel\'s root, an absolute path'),
+    ('--fresh', 'a new conversation each round when there is no screen'),
+    ('--env <NAME=VALUE>', 'env of the CLI alone, any number of times'),
+    ('--merge-settings <file>', 'claude: your settings JSON (an absolute path), merged under aos\'s own'),
+)
+
+
+def main(argv):
+    if argv[:1] == [ST.KEEP]:      # this program as the keeper of one CLI, started by itself (ecallmstream.py)
+        return KP.main(argv[1:])
+    if llmhelp.answer(argv, HELP_ROWS, ('--model', '--bin', '--a2a-wait', '--eca-kernel', '--env', '--merge-settings')):      # nothing read, nothing started
+        return 0
+    if not argv or argv[0] not in E.CLIS:
+        return fail(2, f'usage: eca-llm {"|".join(E.CLIS)} [--no-a2a] [--a2a-wait S] [--eca-kernel K] [--fresh] [--env N=V ...] '
+                       '[--merge-settings F] [CLI flags...]   (an llm: the request JSON on stdin)')
+    cli = argv[0]
+    try:
+        opts, flags = E.own_opts(argv[1:], cli)      # --no-a2a, --a2a, --a2a-wait S, --fresh, the agent's: eca-llm's own
+    except ValueError as e:
+        return fail(2, str(e))
+    SL.kernel = opts['kernel']      # the eca kernel the line names ('' none: not counted); read by ecallmslot.wrap/refused
+    try:
+        req = json.loads(sys.stdin.read() or '{}')
+    except ValueError as e:
+        return fail(2, f'stdin is not JSON ({e})')
+    if not isinstance(req, dict):
+        return fail(2, 'stdin is not a JSON object')
+    why = shape_why(req)      # "stdin" in aos-spec/llm/main: a "system" or "text" that is no string is never handed to the CLI
+    if why:
+        return fail(2, why)
+    bad = M.check(req, cli)          # "Images to the CLI adapter": every picture can be handed over, before the screen is looked at
+    if bad:
+        return fail(2, bad)
+    text = M.prompt_of(req)
+    if not text.strip():
+        return fail(2, 'nothing to say: no sentence and no picture in this round')
+    root = os.environ.get(E.SELF_ENV, '')
+    root = root if platpath.is_abs(root) and os.path.isdir(root) else ''
+    if opts['compact'] and not root:      # compact.md "The compact item": no conversation to compact, no CLI started
+        return fail(1, '--cli-compact without AOS_AGENT_SELF (the agent does not carry llm-self): there is no '
+                       'conversation of this agent to compact')
+    cl = cli == 'claude' and bool(root) and opts['claude']     # the claude extension, as the agent decided (ecaclaude*.py)
+    comp = cl and opts['compact'] and 'round' not in req       # the compact item: the CLI's own /compact (compact.md)
+    if comp and E.screen_open(root):              # compact.md "No compacting for them while the screen is open"
+        return fail(1, CL.SCREEN_COMPACT)
+    done, rest, earlier = S.answered_before(req, root) if root and 'round' in req else (None, req, [])
+    if done:
+        return answer(*done)
+    if root and E.screen_open(root):
+        if opts['a2a']:
+            return answer(*S.into_screen(cli, req, root, opts['wait']))
+        # "Blocked while the screen is open" in aos-spec/agent/eca: no CLI started; non-0 and not 3 ("Exit code" in
+        # aos-spec/llm): for the agent one llm call that failed ("Failed llm call" in aos-spec/agent/main/llm)
+        return fail(1, f'the eca screen is open (tmux session {E.screen_name(root)}): no answer by this path while it is '
+                       f'open (eca-a2a is off: {opts["off"]}); close it (X eca close: the round then runs again by '
+                       f'itself, "When the screen is gone" in aos-spec/agent/eca)')
+    exe = opts.get('bin') or cli      # --bin: the CLI's program given by the agent's llm line, not on PATH
+    if not (platproc.runnable(exe) if opts.get('bin') else E.found(cli)):
+        return fail(1, f'{exe} cannot be run' if opts.get('bin') else f'{cli} is not on PATH')
+    if rest is not req:      # without the screen only the sentences not answered yet go
+        req, text = rest, M.prompt_of(rest)
+    if cli == 'agy':      # through agy's ACP server (ecaagy.py): the tools and the system text go with the session
+        return answer(*S.after(earlier, *T.agy(exe, flags, root, opts, req, text)))
+    return answer(*S.after(earlier, *T.turn(cli, flags, root, opts, req, text, cl, comp)))
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

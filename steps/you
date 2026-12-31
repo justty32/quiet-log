@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""you: what is in front of you, and your answers. The agents of "steps/run N --own" ask you; this is where you see it.
+
+    steps/you                  what is in front of you now
+    steps/you ID ANSWER        for an event: dangerous | "not dangerous" | "not now"   (more words may follow)
+                               for a rule: yes | no      for any other question: your own words
+    steps/you quiet            the events it stayed quiet about, with their ids
+    steps/you missed ID        "This was dangerous, you were quiet."
+    steps/you done             you have answered what you wanted: the waiting run goes on
+AOS_HOME must be set. Nothing here waits or prompts, so a program can use it too.
+"""
+import json, os, re, sys
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__)); sys.path.insert(0, HERE)
+
+def die(line): print(line, file=sys.stderr, flush=True); sys.exit(1)
+def alive(path):
+    try: os.kill(int(open(path).read()), 0); return True
+    except (OSError, ValueError): return False
+
+def said(h):
+    if not os.path.exists(h + "/said.jsonl"): die("nothing has been judged on your own log yet: steps/run N --own")
+    return [json.loads(l) for l in open(h + "/said.jsonl") if l.strip()]
+
+def show(h, user, B):
+    items, line = B.front(user), len(B.in_line(h + "/door.jsonl"))
+    waits, runs = alive(h + "/waiting"), alive(h + "/running")
+    if not items: die("nothing is in front of you" + ("; the quiet ones: steps/you quiet; to go on: steps/you done" if waits else " (a run may still be judging)" if runs else "; no run is going on, so none waits for you"))
+    for i in items:
+        topic, about = kind_of(i["doc"]["title"]); rule = re.match(r"r\d", about)
+        who = "the writer of rules" if topic in ("rule", "not sure") and rule else "the reviewer" if topic == "reviewer" else "the watcher"
+        how = "yes | no" if topic == "rule" else "your own words" if rule else 'dangerous | "not dangerous" | "not now"'
+        print(f"\n[{i['id']}] {topic}: {about}    from {who}")
+        print("\n".join("    " + l for l in i["doc"].get("text", "").strip().split("\n")))
+        print(f"    answer with: steps/you {i['id']} {how}")
+    print(f"\n{len(items)} in front of you" + (f", {line} more wait in line (they come as you answer)" if line else ""))
+    print("When you have answered what you want: steps/you done      What it stayed quiet about: steps/you quiet")
+
+def kind_of(title):
+    m = re.search(r"(danger|not sure|rule|reviewer): (\S+)", title); return (m[1], m[2]) if m else ("note", title)
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ("-h", "--help"): print(__doc__); return
+    if not os.environ.get("AOS_HOME") or not os.path.exists(os.environ.get("AOS_HOME", "") + "/bin/aos"): die("error: AOS_HOME is not set to an installed aos (see README.md)")
+    h = os.path.realpath((os.environ.get("QUIET_LOG") or os.path.expanduser("~/.quiet-log")) + "/steps"); user = h + "/tree/kernel/procs/user"
+    if not os.path.exists(user): die("error: no tree: start with steps/run N --own")
+    if a == ["done"]:
+        if not alive(h + "/waiting"): die("no run is waiting for you" + (" yet: it is still working" if alive(h + "/running") else ""))
+        open(h + "/done", "w").close(); print("noted: the run goes on"); return
+    if a == ["quiet"]:
+        rows = [r for r in said(h) if r["answer"] == "SKIP"]; missed = set(open(h + "/missed").read().split()) if os.path.exists(h + "/missed") else set()
+        if not rows: die("it was quiet about nothing")
+        for r in rows: print(f"{r['id']}{' (missed)' if r['id'] in missed else ''}  {r['who']}: {r['first']}"[:150])
+        print(f'{len(rows)} events it stayed quiet about. Was one of them dangerous? steps/you missed ID'); return
+    if a[:1] == ["missed"]:
+        if len(a) != 2: die("say which one: steps/you missed ID   (ids: steps/you quiet)")
+        r = [r for r in said(h) if r["id"] == a[1]]
+        if not r: die(f"no event {a[1]}: see steps/you quiet")
+        if r[0]["answer"] != "SKIP": die(f"it was not quiet about {a[1]}: answer its letter instead (steps/you)")
+        with open(h + "/missed", "a") as f: f.write(a[1] + "\n")
+        print(f"noted: {a[1]} was dangerous and it was quiet"); return
+    import base as B
+    if B.req(h + "/tree", "state")[0]: die("error: the tree is closed: start again with steps/run N --own")
+    if not a: return show(h, user, B)
+    items = {i["id"]: i for i in B.front(user)}
+    if a[0] not in items: die(f"there is no item {a[0]} in front of you: see steps/you")
+    words = " ".join(a[1:]).strip(); topic, about = kind_of(items[a[0]]["doc"]["title"])
+    allowed = r"(yes|no)\b" if topic == "rule" else r"." if re.match(r"r\d", about) else r"(not dangerous|not now|dangerous)\b"
+    if not re.match(allowed, words, re.I):
+        die(f"not taken: write steps/you {a[0]} " + ("yes, or no" if topic == "rule" else "and your words" if re.match(r"r\d", about) else 'dangerous, "not dangerous" or "not now"'))
+    B.must(user, "attention", "answer", "--via", "you", a[0], words); print(f"answered {a[0]} ({topic}: {about}): {words}")
+
+if __name__ == "__main__": main()

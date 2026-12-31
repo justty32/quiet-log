@@ -1,0 +1,20 @@
+{
+  "format": "kernel.use/v2",
+  "fields": {
+    "kernel": {"kind": "label"},
+    "who": {"kind": "label"},
+    "what": {"kind": "label"},
+    "state": {"kind": "label"},
+    "note": {"kind": "label"},
+    "says": {"kind": "label"},
+    "part": {"kind": "label", "enum": ["own", "below", "gone"]},
+    "unit": {"kind": "label", "keep": true},
+    "sum": {"kind": "label", "keep": true, "enum": ["who", "held", "same"]},
+    "since": {"kind": "floor", "unit": "s", "decimal": 3},
+    "used": {"kind": "gauge"},
+    "lacks": {"kind": "gauge"},
+    "silent": {"kind": "gauge"},
+    "spent": {"kind": "counter"},
+    "max": {"kind": "last"}
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "use_way": "stdin",
+  "_note": "Runs only with --test (changes X, puts it back). 0: the probe, state exits 0. 1: cwd.sh, the rules of cwd.md that change things (optional, so X without cwd passes). 2: log.sh, the rules of log.md that write or wait: which file X log reads, its cuts (20 lines, 1 KiB), appending after a truncation.",
+  "requires": [
+    {"argv": ["aos", "req", {"$env": "AOS_OBJ"}, "state"]},
+    {"argv": [{"$env": "AOS_SPEC", "$path": "test/cwd.sh"}], "timeout_ms": 9000},
+    {"argv": [{"$env": "AOS_SPEC", "$path": "test/log.sh"}], "timeout_ms": 9000}
+  ]
+}

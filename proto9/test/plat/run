@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# run: the small tests of the bottom layer (test/plat/*.py; no kernel, no tree); a case of a missing capability is NOT HERE.
+"""usage: run [--backend NAME]
+
+--backend NAME: use lib/base/plat/NAME/b_<family>.py for each family it has one for. Exit 0, 1 on a FAIL, 2 on wrong usage.
+A case or class with an attribute cap = '<capability>' is not run where that is missing, but printed as NOT HERE.
+NOTHING TESTED names a file with cases of which none passed or failed; it does not change the exit code."""
+import importlib.util
+import os
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'lib', 'base'))
+import aos_path  # noqa: E402,F401  (every module folder of lib/ on the path)
+import plat  # noqa: E402
+import platpath  # noqa: E402
+
+
+def use_backend(name):
+    """Point this platform's row at folder name; False when there is no such backend."""
+    row = plat.ROWS.get(plat.name(), {})
+    if not platpath.is_name(name) or not (name in row.values() or os.path.isdir(os.path.join(plat.HERE, name))):
+        return False
+    found = [f for f in plat.FAMILIES if os.path.exists(os.path.join(plat.HERE, name, 'b_%s.py' % f))]
+    if found:
+        plat.ROWS[plat.name()] = dict(row, **dict.fromkeys(found, name))
+    else:
+        print('run: --backend %s: it has no backend file, nothing changed' % name)
+    return True
+
+
+def cases(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from cases(t)
+        else:
+            yield t
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def said(text):
+    lines = text.strip().splitlines()
+    return lines[-1] if lines else ''
+
+
+class Count:
+    def __init__(self):
+        self.passed = self.failed = self.skipped = self.not_here = self.untested = 0
+
+    def fail(self, where, why):
+        self.failed += 1
+        print('FAIL %s: %s' % (where, why))
+
+
+class Result(unittest.TestResult):
+    """Also counts what passed: a case of a class whose setUpClass failed is not one of them."""
+    passed = 0
+
+    def addSuccess(self, test):
+        self.passed += 1
+
+    def addExpectedFailure(self, test, err):
+        self.passed += 1
+
+
+def one_file(file, count):
+    stem = file[:-3]
+    prefix = 'test_plat_' + stem
+    tested = count.passed + count.failed
+    try:
+        module = load(os.path.join(HERE, file), prefix)
+        found = list(cases(unittest.defaultTestLoader.loadTestsFromModule(module)))
+        main = getattr(module, 'main', None)
+        if not found:
+            if not callable(main):
+                count.fail(file, 'no case and no main')
+            elif main():
+                count.fail(file + ':main', 'main() does not return 0')
+            else:
+                count.passed += 1
+            return
+    except (Exception, SystemExit) as e:
+        count.fail(file, 'does not load or run: %s: %s' % (type(e).__name__, e))
+        return
+    runnable = []
+    for t in found:
+        case = t.id().removeprefix(prefix + '.')
+        cap = getattr(getattr(t, t._testMethodName, None), 'cap', getattr(t, 'cap', None))
+        if cap is None:
+            runnable.append(t)
+        elif cap not in plat.NAMES:
+            count.fail('%s:%s' % (file, case), 'no capability is named %r' % (cap,))
+        elif plat.why_not(cap):
+            count.not_here += 1
+            print('NOT HERE %s: %s (%s:%s)' % (cap, plat.why_not(cap), file, case))
+        else:
+            runnable.append(t)
+    result = Result()
+    unittest.TestSuite(runnable).run(result)
+    count.passed += result.passed
+    for t, text in result.failures + result.errors:
+        count.fail('%s:%s' % (file, t.id().removeprefix(prefix + '.')), said(text))
+    for t in result.unexpectedSuccesses:
+        count.fail('%s:%s' % (file, t.id().removeprefix(prefix + '.')), 'passed, but is marked as expected to fail')
+    for t, why in result.skipped:
+        count.skipped += 1
+        print('SKIP %s:%s: %s' % (file, t.id().removeprefix(prefix + '.'), why))
+    if count.passed + count.failed == tested:
+        count.untested += 1
+        print('NOTHING TESTED %s: all %d cases skipped or not here' % (file, len(found)))
+
+
+def main(argv):
+    if argv and not (len(argv) == 2 and argv[0] == '--backend' and use_backend(argv[1])):
+        sys.stderr.write('usage: run [--backend NAME]\n')
+        return 2
+    count = Count()
+    for file in sorted(f for f in os.listdir(HERE) if f.endswith('.py')):
+        one_file(file, count)
+    print('plat: %d pass, %d fail, %d skipped, %d not here, %d files tested nothing'
+          % (count.passed, count.failed, count.skipped, count.not_here, count.untested))
+    return 1 if count.failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

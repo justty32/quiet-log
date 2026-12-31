@@ -1,0 +1,14 @@
+{
+  "use_way": "stdin",
+  "_note": "Runs only with --test: base/cmd on the aos executable in a temp folder. cmd-main.sh (main): write, create, remove, wstat defaults, several paths, aos mv, exec words. cmd-req.sh (req, with fake endpoints): the six places, frames at once, 127 126 125 and their lines, aos call.",
+  "requires": [
+    {
+      "argv": [{"$env": "AOS_SPEC", "$path": "test/cmd-main.sh"}],
+      "timeout_ms": 9000
+    },
+    {
+      "argv": [{"$env": "AOS_SPEC", "$path": "test/cmd-req.sh"}],
+      "timeout_ms": 9000
+    }
+  ]
+}

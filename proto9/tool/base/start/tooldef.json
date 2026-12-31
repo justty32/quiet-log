@@ -1,0 +1,49 @@
+{
+ "name": "start",
+ "description": "Start a helper agent of your own and give it one job by letter. It reports by replying to that letter; you get the reply as mail, and a letter from yourself (topic start:NAME) if it stays idle or stops without reporting. op \"give\": a new helper (name, src, title, text) or the next job for one you have (name, title, text). op \"ls\": your jobs. op \"take\": after you have read the report, close the job and remove the helper.",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "op": {
+    "type": "string",
+    "enum": [
+     "give",
+     "ls",
+     "take"
+    ]
+   },
+   "name": {
+    "type": "string",
+    "description": "the helper's name: letters, digits, _ - . (give, take)"
+   },
+   "src": {
+    "type": "string",
+    "description": "give, a new helper only: which kind of helper, one of the names this tool was set up with"
+   },
+   "title": {
+    "type": "string",
+    "description": "give: the job in one line"
+   },
+   "text": {
+    "type": "string",
+    "description": "give: all the helper must know; it has not seen your conversation"
+   },
+   "cwd": {
+    "type": "string",
+    "description": "give, a new helper only: its work folder; default: yours"
+   },
+   "keep": {
+    "type": "boolean",
+    "description": "take: move the helper's folder aside instead of deleting it"
+   },
+   "force": {
+    "type": "boolean",
+    "description": "take: also a job with no report; the helper's folder is then moved aside, never deleted"
+   }
+  },
+  "required": [
+   "op"
+  ],
+  "additionalProperties": false
+ }
+}

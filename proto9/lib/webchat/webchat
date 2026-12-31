@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+# webchat: the webchat proc W (aos-spec/webchat; aos-spec/proc; prochook for hooks): one web chat page made a proc you can call.
+# It is the .exec of a source folder S (S/.exec links here; S/webchat/conf.json holds its settings, wcconf), run with no
+# argv and AOS_PROC_SELF=W by kernel exec. It serves W/.sock and W/webchat/.sock (the proc's calls ctl stop, state, log,
+# help; its own list "ext ...", also on W/ext/.sock, registered in W/meta.json; and
+# "webchat send|ls|rm|forget|queue|limit|status|features|hook|reload-page|help") and, for the tab's script,
+# HTTP on 127.0.0.1 (wcpage). Exit codes: "send's exit codes" in aos-spec/webchat; W's own: max_sends reached is 5.
+# Files: W/webchat/status ("webchat status"), limit, port, sessions.json. Log lines "<time> webchat: ..." go to stderr
+# (W/log), never a message, an answer or a page's id ("W's log"). The parts: wcbase (constants, the words of help),
+# wcconf (settings), wcsession (conversations and keep-or-delete), wcsend (send and the queue), wcpage (the tab),
+# wcreload (reload-page, W's own), prochook (hooks, shared with the llm kernel).
+import os, sys, threading, time
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_lib as L
+from aos_mt import obj_of_self
+import proclib as P
+import wcconf
+from wcbase import FEATURES, OPTIONAL, Bad, help_rows
+from wcsession import SessionMixin
+from wcsend import SendMixin
+from wcpage import PageMixin
+from wcreload import ReloadMixin
+from prochook import HookMixin
+import platpath  # noqa: E402
+
+
+class WebchatProc(SessionMixin, SendMixin, PageMixin, ReloadMixin, HookMixin, P.Proc):
+    DOMAIN = 'webchat'
+    use_tokens = None      # kernel.use: what it spends is not measured
+
+    def __init__(self, root, src, conf):
+        super().__init__(root)
+        self.own_list('a webchat')      # its own list, as any object ("W has the list in the instance" in aos-spec/webchat)
+        self.src, self.conf = src, conf
+        t = wcconf.read_token(conf)       # X-Aos-Bridge must be this: token_file's, else W/webchat/token (made at the first start)
+        self.token = wcconf.own_token(self.dir) if t is None else t
+        self.nsends = 0           # sends taken into the queue since W started (max_sends)
+        self.children = set()     # what a hook call started (killed when W ends)
+        self.hook_setup('webchat', ['before_send'], os.path.join(self.dir, 'hooks.json'), 'webchat proc')   # W/webchat/hooks.json
+        if 'hook' in conf['features']:
+            self.hooks_load()
+        self.wstatus = None       # what W/webchat/status holds now; 'ended' once it is taken away
+
+    def fail_text(self, msg):
+        return f'webchat {self.root}: {msg}'
+
+    # ----- the calls of the webchat domain -----
+    def dom(self, argv, stdin, out):
+        try:
+            return self.dom1(argv, stdin, out)
+        except (L.UsageError, Bad) as e:
+            return P.reply(out, 2, self.fail_text(str(e)))
+
+    def dom1(self, argv, stdin, out):
+        rows = help_rows(self.conf['features'])
+        if not argv:                                     # "Unknown calls" in aos-spec/proc: exit 2
+            raise L.unknown_word('', rows, 'webchat')
+        sub, rest = argv[0], argv[1:]
+        is_level = ('hook',).__contains__                # "help" in aos-spec/base/call: help <word>, <action> help
+        rc = L.help_at(argv, rows, out, 'webchat', lambda a: self.dom1(a, stdin, out), is_level)
+        if rc is not None:
+            return rc
+        if sub in OPTIONAL:                              # "Optional items" in spec webchat/optional: not had -> 2
+            self.feature(OPTIONAL[sub], sub)
+        if sub == 'send':
+            return self.c_send(rest, stdin, out)
+        if sub == 'ls':
+            return self.c_ls(rest, out)
+        if sub == 'rm':
+            return self.c_rm(rest, out)
+        if sub == 'hook':
+            return self.h_hook(rest, out)
+        if sub == 'forget':
+            return self.c_forget(rest, out)
+        if sub == 'reload-page':                         # W's own ("Subcommands and flags of your own"), wcreload
+            return self.c_reload_page(rest, out)
+        if sub in ('queue', 'limit', 'status', 'state', 'features') and rest:
+            raise Bad(f'{sub} takes no arguments, not "{" ".join(rest)}" (nothing done)')
+        if sub == 'queue':
+            out.write(self.queue_text())
+            return 0
+        if sub == 'limit':
+            out.write(self.limit_text())
+            return 0
+        if sub in ('status', 'state'):                   # "webchat status" in spec webchat/main-queue
+            try:
+                with open(os.path.join(self.dir, 'status')) as fh:
+                    out.write(fh.read())
+            except OSError:
+                out.write(self.status_text())
+            return 0
+        if sub == 'features':                            # "features" in spec webchat/optional
+            out.write(''.join(f'{f}\t{FEATURES[f]}\n' for f in self.conf['features']))
+            return 0
+        raise L.unknown_word(sub, rows, 'webchat')
+
+    # ----- W/webchat/status ("webchat status"; the lines after the first: wcsession.status_more) -----
+    def status_text(self):
+        with self.cv:
+            if self.stopping:
+                return 'stopping\n' + self.status_more()
+            why = self.offline_why()
+            if why:
+                return f'offline\n{why}\n' + self.status_more()
+            return ('busy\n' if self.q else 'idle\n') + self.status_more()
+
+    def status_changed(self):
+        s = self.status_text()
+        with self.cv:
+            if s == self.wstatus or self.wstatus == 'ended':
+                return
+            self.wstatus = s
+            P.write_file(os.path.join(self.dir, 'status'), s)
+
+    def ticker(self):
+        """offline is a matter of time (the tab's last poll): look again a few times a second; forget old jobs."""
+        while not self.end.wait(0.25):
+            with self.cv:
+                self.sweep_jobs()
+                self.reap()               # removing sessions: W's own rm (wcsession)
+                self.check_internal()     # ... and their timeouts (wcsend)
+            self.status_changed()
+
+    # ----- start and stop ("Answer pending calls before stopping" in aos-spec/proc; "When W stops") -----
+    def up(self):
+        port = self.port
+        P.write_file(os.path.join(self.dir, 'port'), f'{port}\n')
+        P.write_file(os.path.join(self.dir, 'limit'), self.limit_text())
+        self.set_state('running')
+        self.status_changed()
+        threading.Thread(target=self.ticker, daemon=True).start()
+        self.log(f'up: {self.root} (src {self.src}; 127.0.0.1:{port}; limit {self.limit_text().strip()}, '
+                 f'{self.conf["running"]} at once, gap {self.conf["gap"]:g} s, '
+                 f'{len(self.sess["sessions"])} sessions known)')
+
+    def stopping_now(self):
+        """"When W stops": the waiting ones answer stopping (1); a send on the page gets stop pressed: 3 once its text
+        went in, else 1 (nothing went in); W's own rm and reload jobs on the page end with 1."""
+        with self.cv:
+            for j in list(self.q):
+                if j.state == 'waiting':
+                    self.end_job(j, 1, 'stopping')
+                else:
+                    j.cancel = 'stopping'
+                    self.end_job(j, 3 if j.op == 'send' and j.phase == 'sent' else 1, 'W is stopping; it pressed stop on the page')
+        self.status_changed()
+
+    def wait_done(self):
+        """Give the tab a few seconds to hear "cancel" for the ones it had, then end."""
+        end = time.time() + 3
+        with self.cv:
+            while time.time() < end and any(j.cancel and not j.told and j.given_at for j in self.jobs.values()):
+                self.cv.wait(0.1)
+        self.hook_drain()
+        for p in list(self.children):
+            L.killpg(p)
+
+    def down(self):
+        self.page_down()
+        with self.cv:
+            self.wstatus = 'ended'
+        for f in ('status', 'port'):
+            try:
+                os.unlink(os.path.join(self.dir, f))
+            except OSError:
+                pass
+
+
+def main(argv):
+    S = obj_of_self(sys.argv[0]) or os.path.dirname(os.path.abspath(sys.argv[0]))      # else S/.exec: do not follow the link
+    os.environ.pop('AOS_OBJ', None)
+    os.environ.pop('AOS_OP', None)
+    root = os.environ.get(P.PROC_ENV, '')
+    if argv == [L.HELP]:      # "help" in aos-spec/base/call: only says how it is called, starts nothing
+        sys.stdout.write(L.help_text([L.source_row('webchat')]))
+        return 0
+    if argv or not platpath.is_abs(root):
+        sys.stdout.write(L.err_text(f'webchat: run me as the .exec of a source folder S (S/webchat/conf.json holds the '
+                                    f'settings) by kernel exec S: no argv, {P.PROC_ENV}=<the proc\'s root>; then call '
+                                    f'"<root> webchat ..."'))
+        return 2
+    os.environ.pop(P.PROC_ENV, None)
+    os.environ.pop('AOS_KERNEL', None)
+    try:
+        conf, warns = wcconf.load(S)
+        w = WebchatProc(root, S, conf)
+        for x in warns:
+            w.log(x)
+        w.sessions_load()
+    except (wcconf.ConfError, OSError, L.HomeUnset) as e:      # HomeUnset: hooks.json holds $AOS_HOME/... and AOS_HOME is not set; the file is left as it is
+        L.logline('webchat', f'not started: {e}')
+        return 2
+    try:
+        w.port = w.page_init()
+    except OSError as e:
+        w.log(f'not started: cannot listen on 127.0.0.1:{conf["port"]}: {e.strerror or e}')
+        return 1
+    return w.run()
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

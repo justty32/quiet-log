@@ -1,0 +1,37 @@
+{
+ "name": "read_file",
+ "description": "Print a text file as it is; with \"line_numbers\": true each line has its number in front. A big one comes a part at a time: a last line [more] says the next \"start\".",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "path": {
+    "type": "string",
+    "description": "the file, relative to the cwd or absolute; may start with $AOS_HOME, $AOS_AGENT_SELF or $AOS_KERNEL"
+   },
+   "start": {
+    "type": "integer",
+    "minimum": 1,
+    "description": "first line to show, default 1"
+   },
+   "lines": {
+    "type": "integer",
+    "minimum": 1,
+    "description": "most lines to show"
+   },
+   "line_numbers": {
+    "type": "boolean",
+    "description": "true: put the line's number in the file and a TAB before each line. Use it when you must say on which line something is, and copy the number. The number and TAB are not in the file: leave them out when you quote or write the text. Default false"
+   },
+   "max_bytes": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 200000,
+    "description": "most bytes to show, default 20000"
+   }
+  },
+  "required": [
+   "path"
+  ],
+  "additionalProperties": false
+ }
+}

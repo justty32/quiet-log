@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# The spec folder's checker: tells whether a target folder is laid out the way aos-spec/spec says (the rules a program can check).
+"""spec: is the folder at <target> laid out the way aos-spec/spec says?
+
+usage: <this folder> <target> [--same-as <other>]   |   <this folder> help
+  <target>   a spec folder or a whole tree of them (e.g. proto9/spec, proto9/spec/base); checked with all it holds
+  <other>    the same folder in the other language's tree: both must hold the same folders and .md files, with the same heading levels
+
+The answer is on stdout ("Checking a spec folder" in aos-spec/spec); nothing is printed on stderr; nothing is changed:
+  line 1 "ok", exit 0                            <target> passes; "note: ..." lines may follow
+  "<path>[:<line>]: <reason>" lines, exit 1      it does not (one reason a line; paths start at <target>)
+  "error: <reason>", exit 2                      cannot tell (a wrong argument, a folder that is not there)
+
+What is checked:
+  sizes (a note only)   readme.md 4 KB, every other .md 8 KB
+  names                 lowercase words joined by "-"; no readme/index/usage folder; no x.md next to x/; a readme.md in every
+                        folder but main/
+  contents              every item of a folder is named in its readme.md's contents section, or in index.md
+  links                 the file is there; same folder, one level up or one level down only
+  skeleton              a first-line sentence, one "#" below it, a "←" line (the readme.md of <target> itself may go
+                        without: the top of the whole tree has none), no "#####", no "1." lists, contents last
+  --same-as             the same folders and .md files, and in each .md the same order of heading levels; programs,
+                        decl.json and decl/ and test/ folders of files are in the master tree only, so other files are not compared
+
+Files, all beside this one: this entry reads the arguments and prints the answer; speccheck.py checks one tree; specsame.py
+does --same-as; specread.py reads folders, lines, headings and links for both.
+Reporting: the check_* functions add lines to a Report; CannotTell is raised for what becomes "error:".
+When the text of aos-spec/spec and this program disagree, the text wins ("Checking a spec folder" in aos-spec/spec).
+"""
+import os
+import sys
+
+sys.dont_write_bytecode = True      # no __pycache__ in a spec folder: the checker would then find a folder no readme lists
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))     # the helpers sit beside this file, wherever it is run from
+from specread import CannotTell     # noqa: E402
+from speccheck import check_tree    # noqa: E402
+from specsame import check_same     # noqa: E402
+
+EXIT_OK, EXIT_NOT, EXIT_CANNOT_TELL = 0, 1, 2
+USAGE = 'usage: spec <target> [--same-as <other>] | spec help'
+HELP = ('<target>\tcheck the spec folder at <target>: "ok", or one reason a line\n'      # "help" in aos-spec/base
+        '--same-as <other>\twith <target>: the two trees hold the same names and heading levels\n'
+        'help\tprint these lines')
+
+
+class Report:
+    """Collects the reasons a target fails and the notes that do not make it fail."""
+
+    def __init__(self):
+        self.reasons, self.notes = [], []
+
+    def bad(self, rel, why, rule='', line=0):
+        """One reason: <rel>[:<line>]: <why> (see "<rule>" in aos-spec/spec)."""
+        self.reasons.append(self._line(rel, why, rule, line))
+
+    def note(self, rel, why, rule=''):
+        self.notes.append('note: ' + self._line(rel, why, rule, 0))
+
+    @staticmethod
+    def _line(rel, why, rule, line):
+        where = f'{rel}:{line}' if line else rel
+        return f'{where}: {why}' + (f' (see "{rule}" in aos-spec/spec)' if rule else '')
+
+
+def parse(argv):
+    """-> (target, other or None). Raises CannotTell on a wrong argument or a folder that is not there."""
+    args, other = list(argv), None
+    if '--same-as' in args:
+        at = args.index('--same-as')
+        if at + 1 >= len(args):
+            raise CannotTell(f'--same-as needs a folder after it; {USAGE}')
+        other = args[at + 1]
+        del args[at:at + 2]
+    if len(args) != 1 or args[0].startswith('--'):
+        raise CannotTell(f'expected one target, got {len(args)} argument(s); {USAGE}')
+    for what, path in (('target', args[0]), ('--same-as', other)):
+        if path is not None and not os.path.isdir(path):
+            raise CannotTell(f'{path}, given as {what}, is not a folder; give the path of a spec folder')
+    return args[0], other
+
+
+def main(argv):
+    if argv == ['help']:      # the single word help, no "/": answer it, check nothing (a folder named help: ./help)
+        print(HELP)
+        return EXIT_OK
+    rep = Report()
+    try:
+        target, other = parse(argv)
+        check_tree(target, rep)
+        if other is not None:
+            check_same(target, other, rep)
+    except CannotTell as e:
+        print(f'error: {e}')
+        return EXIT_CANNOT_TELL
+    print('\n'.join((rep.reasons or ['ok']) + rep.notes))
+    return EXIT_NOT if rep.reasons else EXIT_OK
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

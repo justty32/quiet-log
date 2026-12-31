@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# leave_set: the butler's tool program: keep when the user has set to shut down and leave today, and hang the timer that sails the ports before it.
+"""usage: leave_set [HH:MM | clear]      (AOS_AGENT_SELF = the butler)
+
+The leave time is when the user has set that they will shut down and leave today; only the user sets it (by me leave,
+or by telling the butler). HH:MM writes it into <butler>/leave.json and replaces the butler's one-shot timer
+leave-sail, which runs leave_sail five minutes before that time (<butler>/leave-conf.json "before", in seconds).
+clear empties it: the timer is taken off and nobody is asked again today (none: the same). Said again, the later time
+wins. No word: show today's. Only the time is the caller's: the date (today, local time), the ports and the timer are
+the program's (butlerleave.py).
+Exit 0: one line saying what was set, cleared or is set. 1: not set, the line says why (the time has passed, the timer
+failed). 2: bad use.
+"""
+import os
+import sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import butlerleave  # noqa: E402
+import platpath  # noqa: E402
+
+NAME = 'leave_set'
+
+
+def butler():
+    me = os.environ.get('AOS_AGENT_SELF', '')
+    if not platpath.is_abs(me):
+        print(f'{NAME}: error: SelfMissing AOS_AGENT_SELF is not set (the butler runs this as its tool or its timer)')
+        sys.exit(2)
+    return os.path.normpath(me)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 2 or sys.argv[1:2] in (['help'], ['-h'], ['--help']):
+        print(__doc__.strip())
+        sys.exit(2 if len(sys.argv) > 2 else 0)
+    rc, line = butlerleave.show(butler()) if len(sys.argv) == 1 else butlerleave.set_leave(butler(), sys.argv[1].strip().lower())
+    print(line)
+    sys.exit(rc)

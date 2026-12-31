@@ -1,0 +1,14 @@
+{
+  "use_way": "stdin",
+  "_note": "Runs only with --test, on X's top with a name it can take on: 'kernel' (an agent). ext-main.sh: ls, add, rm, add again, rm of a name not carried, refusals. ext-record.sh: X/meta.json holds the four keys, add and rm keep them consistent, no .aosm in the instance.",
+  "requires": [
+    {
+      "argv": [{"$env": "AOS_SPEC", "$path": "test/ext-main.sh"}, "kernel"],
+      "timeout_ms": 8000
+    },
+    {
+      "argv": [{"$env": "AOS_SPEC", "$path": "test/ext-record.sh"}, "kernel"],
+      "timeout_ms": 8000
+    }
+  ]
+}

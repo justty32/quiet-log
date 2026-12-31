@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# timerproc: the timer proc of a running agent ("The timer proc" in aos-spec/agent/timer): `timerproc X [S]`, started by
+# the agent X (S: its source folder).
+# Not started by a kernel: not in any kernel's procs, no ctl, state or log of its own. Talks with the agent on its stdin
+# and stdout, one JSON a line: the agent hands it "X agent timer add|rm|ls ..." ({"id", "argv", "stdin"} -> {"id", "rc",
+# "out"}) and its cwd ({"op": "cwd"}); it says {"ready": true} once it runs and {"emit": "timer_failed", "data"} for the
+# agent to emit, {"warn": line} for its status, {"unsaved": line or null} while its list cannot be written, and {"idle": requests answered}
+# when it had nothing to do for a while (the agent then closes its stdin, "No timers, no timer proc"). Keeps its list in X/agent/timer/list.json (kept across a restart,
+# "timer is carried on"); before ready it applies S/agent/timer/timers.json to it ("Timers from the source", timersrc.py).
+# At the time it runs the target (in the agent's cwd with AOS_AGENT_SELF=X and AOS_TIMER=<name>, "Due"); its stdin is the agent's pipe:
+# when that ends (the agent stopped, or is gone: "timer when agent stops and starts", "When the agent is gone") it ends
+# the calls still running and exits. Log lines "<time> timer: ..." go to its stderr, which is the agent's (X/log): only
+# failures, skips, missed ones and its own start and stop ("timer's log"). The commands (add, rm, ls) and the times they
+# read are in timercmds.py; the clock (due, calls, failures) is in timerclock.py.
+import base64, json, os, sys, threading, time
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_file
+import aos_lib as L
+import timerlist
+from timerclock import TimerClock, log
+from timercmds import TimerCmds
+from timersrc import apply_source
+import platpath  # noqa: E402
+
+
+def kept_paths(t, f):
+    """A copy of timer t with the paths it keeps run through f (home_fold to write, home_unfold to read): its target and
+    the first word of its source's "run". Odd shapes are left as they are; t itself is not changed."""
+    if not isinstance(t, dict):
+        return t
+    t = dict(t, **({'target': f(t['target'])} if isinstance(t.get('target'), str) else {}))
+    s = t.get('source')
+    if isinstance(s, dict) and isinstance(s.get('run'), list) and s['run'] and isinstance(s['run'][0], str):
+        t['source'] = dict(s, run=[f(s['run'][0])] + s['run'][1:])
+    return t
+
+
+class Timers(TimerCmds, TimerClock):
+    def __init__(self, X):
+        self.X = X
+        self.dir = os.path.join(X, 'agent', 'timer')
+        self.path = timerlist.path(X)
+        self.cv = threading.Condition(threading.RLock())
+        self.out_lock = threading.Lock()
+        self.save_lock = threading.Lock()     # one writer of list.json at a time: they share the temp file
+        self.timers = {}        # name -> timer (insertion order = add order)
+        self.unsaved = None     # why the last save did not go through, None: it did
+        self.failed = {}        # name -> a one-time timer whose run failed: ls shows it; memory only, never saved, so never called again
+        self.n = 0              # the last t<N> given ("timer add" in aos-spec/agent/timer: on, never again)
+        self.removed = set()    # names of the source's timers taken out with rm ("Timers from the source")
+        self.cwd = os.getcwd()
+        self.quit = threading.Event()
+        self.used = time.monotonic()      # when there was last something to do (idle)
+        self.asked = 0          # requests answered
+        self.calls = []         # the threads of calls running
+        self.running = set()    # id() of each timer with a call running ("Due": skip the next time while one runs); not its name: after an
+        #                         rm, that name may be another timer's. The call holds the timer, so its id is not given out again meanwhile
+
+    # ----- kept ("timer is carried on" in aos-spec/agent/timer) -----
+    def load(self):
+        d = timerlist.read(self.path)      # ValueError (it cannot be read) and HomeUnset go out to main: neither is "no timers"
+        if d is None:
+            return
+        self.n = d.get('n', 0)
+        self.removed = set(d.get('removed', []))
+        for t in d['timers']:
+            self.timers[t['name']] = kept_paths(t, L.home_unfold)
+
+    def save(self):
+        """Write the list. -> None, or why it could not be written: never an OSError, the timers go on from memory, and the next save tries
+        again. Said once in the log and in the agent's status, until it works again ("When the instance cannot be saved" in aos-spec/agent)."""
+        with self.save_lock:     # two calls ending at once (both saving) once lost the temp file to each other's rename
+            with self.cv:        # the list as it is now, taken inside the lock: an older one is never written over a newer
+                d = json.dumps({'n': self.n, 'timers': [kept_paths(t, L.home_fold) for t in self.timers.values()],
+                                **({'removed': sorted(self.removed)} if self.removed else {})}, ensure_ascii=False)
+            why = None
+            try:
+                os.makedirs(self.dir, exist_ok=True)
+                aos_file.write_file(self.path, d)     # self.path is in self.dir: the temp file sits beside it
+            except OSError as e:
+                why = e.strerror or str(e)
+            if why != self.unsaved:
+                self.unsaved = why
+                log(f'{self.path} cannot be written ({why}): going on from memory; tried again at each save' if why else f'{self.path} is written again')
+                self.send({'unsaved': why and f'{self.path} cannot be written ({why}): changes to the timers are in memory only, and lost if the '
+                                              'agent ends before a save works (tried again at each save)'})
+        return why
+
+    def send(self, d):
+        with self.out_lock:
+            try:
+                sys.stdout.write(json.dumps(d, ensure_ascii=False) + '\n')
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                self.quit.set()
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or not platpath.is_abs(sys.argv[1]):
+        print('error: usage: timerproc <absolute root of the agent> [<its source folder>]   (the agent starts it; it talks on stdin and stdout)')
+        return 2
+    T = Timers(sys.argv[1])
+    try:
+        T.load()
+    except (OSError, ValueError, L.HomeUnset) as e:      # HomeUnset: list.json holds $AOS_HOME/... and AOS_HOME is not set; the file is not touched
+        log(f'cannot start: {e}')
+        T.send({'warn': f'timer: cannot start: {e}'})
+        return 1
+    try:
+        warns = apply_source(T, sys.argv[2] if len(sys.argv) == 3 else '')
+    except OSError as e:
+        warns = [f'the timers of the source were not applied: {e}']
+    for w in warns:
+        log(w)
+        T.send({'warn': 'timer: ' + w})      # a line of the agent's status
+    log(f'started ({len(T.timers)} timer(s))')
+    T.send({'ready': True})
+    th = threading.Thread(target=T.clock, daemon=True)
+    th.start()
+    for line in sys.stdin:
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if m.get('op') == 'cwd':
+            with T.cv:
+                T.cwd = m.get('cwd') or T.cwd
+            continue
+        if m.get('op') == 'stop':
+            break
+        if 'id' in m:
+            if (m.get('argv') or [])[:1] != ['ls']:      # looking at the list, however often, does not keep us up
+                with T.cv:
+                    T.used = time.monotonic()
+            try:
+                rc, out = T.cmd(m.get('argv') or [], base64.b64decode(m.get('stdin') or ''))
+            except Exception as e:      # a bug must not kill the timer proc
+                log(f'BUG in {" ".join((m.get("argv") or [])[:1])!r}: {type(e).__name__}')
+                rc, out = 1, L.err_text(f'internal error in the timer proc: {e!r}')
+            with T.cv:
+                T.asked += 1
+            T.send({'id': m['id'], 'rc': rc, 'out': out})
+    T.quit.set()       # the agent is stopping or gone: no more times; calls running are ended
+    with T.cv:
+        T.cv.notify_all()
+    th.join(3)         # the clock ends before the process does (a daemon thread writing at exit is a crash)
+    for c in list(T.calls):
+        c.join(3)
+    T.save()
+    log('stopped')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

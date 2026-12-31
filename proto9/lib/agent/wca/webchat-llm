@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# webchat-llm: the llm of a wca, a webchat adapter: `webchat-llm <W> [--model M] [--effort E] [-t S] [--keep]`.
+# Called as an llm (aos-spec/llm: {"system", "history", "tools"[, "round"]} on stdin, {"text", "calls"[, "warnings"]} on
+# stdout). This file does the one-shot kind (no AOS_AGENT_SELF, or no "round" on stdin: the compact trip): it pastes the
+# whole conversation into a throwaway conversation on the webchat proc W (send --throwaway; W deletes it after the
+# answer, --keep leaves it; in a wca's own calls --keep leaves the conversation a new one replaces) and reads the page's
+# reply, always with --from ("--from" in spec webchat/main-queue: programs always give a name): X, or "webchat-llm" with no agent. A wca's call goes on in its own conversation (wcllmsession).
+# Exit 0 answered, 1 not answered, try later (reason in English on stdout), 2 a bad call, 5 needs a person or cannot
+# fit, 6 over the page limit: compact first (a wca only). W's 7 (sent, no whole answer) is never passed on.
+import argparse
+import json
+import os
+import sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+sys.path.insert(0, os.path.join(_L, 'llm'))
+import llmhelp  # noqa: E402      # "help" in aos-spec/llm/main
+import wcllmcall as C      # noqa: E402
+import wcllmsession as CS  # noqa: E402
+import wcllmtext as T      # noqa: E402
+
+NAME = 'webchat-llm'
+TOTAL = 240.0              # -t: the total budget of one call, shared by every call on W (the agent's llm limit is 300)
+
+
+def fail(rc, msg):
+    sys.stdout.write(f'{NAME}: {msg}\n')
+    return rc
+
+
+def image_entry(req):
+    """Where the call first carries images (a non-empty "media"), or '': the history (from 1) and the copies an agent adds
+    in "round" ("stdin may carry other keys" in aos-spec/llm); a webchat page takes none ("webchat adapter" in aos-spec/agent/wca)."""
+    for key, what in (('history', 'history message'), ('round', 'round item')):
+        v = req.get(key) if isinstance(req, dict) else None
+        for n, m in enumerate(v if isinstance(v, list) else [], 1):
+            if isinstance(m, dict) and m.get('media'):
+                return f'{what} {n}'
+    return ''
+
+
+def answer_once(req, args, budget):
+    """A throwaway session, the whole paste, the answer; W takes it off the page (unless --keep), "Model calls that are not a round" in aos-spec/agent/wca.
+    -> (rc, reply dict or message)."""
+    rc, lim = C.page_limit(args.w, budget)
+    if rc:
+        return rc, lim
+    try:
+        prompt, warn = T.fit(req, lim)
+    except T.TooBig as e:
+        return 5, str(e)
+    warnings = []
+    if warn:      # in the reply only: the agent joins an llm's stderr to its stdout, and logs the warnings itself
+        warnings.append(warn)
+    rc, _, text, _ = C.send_open(args.w, prompt, '--throwaway', budget, os.environ.get('AOS_AGENT_SELF') or NAME,
+                                 args.model, args.effort, args.keep)
+    if rc:
+        return rc, text
+    out, calls, bad = T.read_calls(text, req.get('tools'))
+    warnings += [bad] if bad else []
+    reply = {'text': out, 'calls': calls}
+    if warnings:
+        reply['warnings'] = warnings
+    return 0, reply
+
+
+def answer_session(req, args, budget):
+    """A wca's call (AOS_AGENT_SELF and a round): go on in the session X/wca/session.json names (wcllmsession)."""
+    return CS.answer(req, args, budget, os.environ['AOS_AGENT_SELF'])
+
+
+HELP_ROWS = (
+    ('<W>', 'the webchat proc to send through (required for a call)'),
+    ('--model <name>', 'the page\'s model, given to the webchat proc'),
+    ('--effort <level>', 'the page\'s thinking level'),
+    ('-t <seconds>', 'the total budget of one call (default 240)'),
+    ('--keep', 'the conversation the webchat proc would take off the page this time stays'),
+)
+
+
+def main(argv):
+    if llmhelp.answer(argv, HELP_ROWS, ('--model', '--effort', '-t')):      # nothing read, nothing sent
+        return 0
+    ap = argparse.ArgumentParser(prog=NAME, add_help=True)
+    ap.add_argument('w')
+    ap.add_argument('--model')
+    ap.add_argument('--effort')
+    ap.add_argument('-t', type=float, default=TOTAL)
+    ap.add_argument('--keep', action='store_true')
+    try:
+        args = ap.parse_args(argv)
+        if args.t <= 0:
+            raise SystemExit(2)
+    except SystemExit as e:
+        if e.code == 0:
+            return 0
+        return fail(2, f'bad argv: {" ".join(argv)} (usage: {NAME} <W> [--model M] [--effort E] [-t S] [--keep])')
+    if not args.w:
+        return fail(2, f'bad argv: <W> is empty (usage: {NAME} <W> [--model M] [--effort E] [-t S] [--keep])')
+    budget = C.Budget(args.t)
+    try:
+        req = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+        n = image_entry(req)
+        if n:      # 5: needs a person or cannot fit ("Do not drop images silently" in aos-spec/llm/media: not sent at all)
+            return fail(5, f'webchat does not accept images ({n}): this llm takes only text, nothing was sent')
+        T.check(req)
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:
+        return fail(2, f'bad stdin: {e}')
+    once = not os.environ.get('AOS_AGENT_SELF') or 'round' not in req
+    rc, res = (answer_once if once else answer_session)(req, args, budget)
+    if rc:
+        return fail(rc, res)
+    sys.stdout.write(json.dumps(res, ensure_ascii=False) + '\n')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

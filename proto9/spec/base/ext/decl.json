@@ -1,0 +1,8 @@
+{
+  "_note": "X takes requests (sub-check of base/req) and its ext level lists what it carries: ext ls exits 0.",
+  "use_way": "shell",
+  "requires": [
+    "\"$AOS_DECL_CHECKER\" \"$AOS_OBJ\" --spec \"$AOS_SPEC/../req\"",
+    "aos req \"$AOS_OBJ\" ext ls"
+  ]
+}

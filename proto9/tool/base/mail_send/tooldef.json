@@ -1,0 +1,49 @@
+{
+ "name": "mail_send",
+ "description": "Send a letter, or reply: re = a letter still in your mailbox; one already gone: to = its from, re_id = its id.",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "to": {
+    "type": "string",
+    "description": "absolute root path of the agent to send to"
+   },
+   "re": {
+    "type": "integer",
+    "description": "number of a letter you got that is still in your mailbox (not read, or kept); the reply goes to its sender"
+   },
+   "re_id": {
+    "type": "integer",
+    "description": "for a letter you read and is gone: its id (the id: line mail_show printed); give to = its from: line"
+   },
+   "title": {
+    "type": "string",
+    "minLength": 1,
+    "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+    "description": "one line, no TAB or other control character"
+   },
+   "text": {
+    "type": "string"
+   },
+   "topic": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 80,
+    "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+    "description": "which matter this letter is about: a short tag, one line, no TAB or other control character (e.g. dept-1212); a reply with re keeps the topic of the letter it answers"
+   },
+   "keep": {
+    "type": "boolean",
+    "description": "true = keep a copy in your mailbox"
+   },
+   "extra": {
+    "type": "object",
+    "description": "any other keys of the letter (nested objects and arrays allowed), carried through unchanged; not id, from, at, to"
+   }
+  },
+  "required": [
+   "title"
+  ],
+  "additionalProperties": false
+ }
+}

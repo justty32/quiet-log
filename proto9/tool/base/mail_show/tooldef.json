@@ -1,0 +1,25 @@
+{
+ "name": "mail_show",
+ "description": "Show letter n. It is gone after reading unless keep is true; to reply later, note its from: and id: lines.",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "n": {
+    "type": "integer",
+    "minimum": 1
+   },
+   "keep": {
+    "type": "boolean",
+    "description": "true = keep it"
+   },
+   "seen": {
+    "type": "boolean",
+    "description": "true = only mark it as seen: nothing is shown, it is kept"
+   }
+  },
+  "required": [
+   "n"
+  ],
+  "additionalProperties": false
+ }
+}

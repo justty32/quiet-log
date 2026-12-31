@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""run: the steps of the quiet-log story, one command each.
+
+    steps/run 1|2|3|4 [--model NAME] [--url URL] [--heat T] [--on exam,exam2,small]      on the lists, a stand-in answers
+    steps/run 1|2|3|4 --own [--from FILE | --days N] [--model NAME] [--url URL]          on your own log, you answer (steps/you)
+    steps/run 4 ... --program FILE           another program in the place of step4/watcher.py
+    steps/run N ... --drop                   throw away the letters of your own log that still wait for an answer
+    steps/run check [--program FILE]         a program of step 4 against the record that "run 3" made; needs no model
+    steps/run top                            what is used right now, in the tree of the last run (second terminal)
+    steps/run stop                           close the tree
+
+The steps: 1 a small model reads each line and calls you; 2 your corrections become rules; 3 two teams of agents that ask you; 4 the same as one optimized program.
+--model and --url: the model server (the address of its /chat/completions). Without them, what the last steps run used, else what "quiet-log start" was last given; the address
+is http://127.0.0.1:1234/v1/chat/completions (LM Studio) if none was ever given.
+--on: which lists (default all three; "small" has 240 events). --days N: your log of the last N days (7); --from FILE: a file made by "journalctl -o json".
+AOS_HOME must be set. Everything is kept in $QUIET_LOG/steps (default ~/.quiet-log/steps). Each run starts with a new tree there; it stays up until the next run or stop.
+"""
+import argparse, collections, glob, hashlib, importlib.machinery, importlib.util, json, os, signal, subprocess, sys
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__)); sys.path.insert(0, HERE)
+
+def die(line): print("error: " + line, file=sys.stderr, flush=True); sys.exit(1)
+def read(path):
+    try: return json.load(open(path))
+    except (OSError, ValueError): return {}
+
+def going(h):
+    """The process number of the run that is going on, or 0."""
+    try: other = int(open(h + "/running").read()); os.kill(other, 0); return other
+    except (OSError, ValueError): return 0
+
+def events_of(a):
+    """Your log -> one event for each kind (the first), with how often the kind came. The reading is quiet-log's own."""
+    loader = importlib.machinery.SourceFileLoader("quietlog", HERE + "/../quiet-log")
+    q = importlib.util.module_from_spec(importlib.util.spec_from_loader("quietlog", loader)); loader.exec_module(q)
+    if a.source:
+        try: text = open(a.source, errors="replace")
+        except OSError as x: die(f"cannot read {a.source}: {x.strerror}")
+    else:
+        try: p = subprocess.run(["journalctl", "-p", "warning", "--since", f"{a.days} days ago", "-o", "json", "--no-pager"], capture_output=True, text=True, errors="replace")
+        except OSError: die("there is no journalctl here; give a file with --from")
+        text = p.stdout.splitlines()
+        if "not seeing messages" in p.stderr:
+            print(f"note: you see only your own part of the log; for all of it:\n"
+                  f"  sudo journalctl -p warning --since '{a.days} days ago' -o json > week.json    then: steps/run N --own --from week.json")
+    ev = q.fold(text); n = collections.Counter(e["kind"] for e in ev); first = {}
+    for e in ev: first.setdefault(e["kind"], e)
+    if not first: die("no events there: nothing to do")
+    return [{"id": "o" + hashlib.sha256(f"{e['kind']} {e['t']}".encode()).hexdigest()[:6], **{k: e[k] for k in ("who", "first", "last", "kind", "t")}, "n": n[k]} for k, e in first.items()]
+
+def main():
+    p = argparse.ArgumentParser(prog="steps/run", usage=__doc__.split("\n", 2)[2])
+    p.add_argument("what", choices=("1", "2", "3", "4", "check", "top", "stop"))
+    p.add_argument("--model"); p.add_argument("--url"); p.add_argument("--heat", type=float, default=0); p.add_argument("--on", default="exam,exam2,small")
+    p.add_argument("--own", action="store_true"); p.add_argument("--from", dest="source"); p.add_argument("--days", type=int, default=7); p.add_argument("--program")
+    p.add_argument("--drop", action="store_true")
+    a = p.parse_args(); a.on = [x for x in a.on.split(",") if x]
+    if any(x not in ("exam", "exam2", "small") for x in a.on): die("--on takes exam, exam2, small, with commas between")
+    if a.source and not a.own: die("--from reads your own log: it goes with --own")
+    if a.program:
+        if not os.path.isfile(a.program): die(f"no such program: {a.program}")
+        a.program = os.path.realpath(a.program)
+    if not os.environ.get("AOS_HOME") or not os.path.exists(os.environ.get("AOS_HOME", "") + "/bin/aos"): die("AOS_HOME is not set to an installed aos (see README.md)")
+    base = os.environ.get("QUIET_LOG") or os.path.expanduser("~/.quiet-log"); h = os.path.realpath(base + "/steps"); tree = h + "/tree"
+    if a.what in ("top", "stop"):
+        if not os.path.exists(tree): die("no tree: nothing has been run yet")
+        if a.what == "top":
+            exe = os.environ["AOS_HOME"] + "/bin/aos-top"
+            os.execv(exe, [exe, "--live", "--by", "who", "--bars", "llm,you,other", "--uses", "llm,day,you,other,score,tool", "--delay", "1", "--user", tree + "/kernel/procs/user", tree])
+        if going(h): die(f"a run is still going on in this tree (process {going(h)}): stop it first, with Ctrl-C there or with kill {going(h)}")
+        r = subprocess.run([os.environ["AOS_HOME"] + "/bin/aos-shutdown", tree], capture_output=True, text=True)
+        print("closed" if not r.returncode else (r.stderr or r.stdout).strip()); sys.exit(r.returncode)
+    events = None
+    if a.what != "check":
+        last, given = read(h + "/last.json"), read(base + "/server.json")
+        a.model = a.model or last.get("model") or given.get("model"); a.url = a.url or last.get("url") or given.get("url") or "http://127.0.0.1:1234/v1/chat/completions"
+        if not a.model: die("which model? give --model NAME, the name your server lists")
+        print(f"model {a.model} at {a.url}", flush=True)
+        if a.own: events = events_of(a)
+    if going(h): die(f"another run is going on (process {going(h)}): let it end, or stop it first: Ctrl-C there, or kill {going(h)}")
+    os.makedirs(h, mode=0o700, exist_ok=True); os.environ["QUIET_LOG"] = h
+    with open(h + "/running", "w") as f: f.write(str(os.getpid()))
+    def interrupted(*_):
+        print(f"\nstopped. The tree is still up (steps/you shows what is open in it). Start again with the same line, or close it: steps/run stop", file=sys.stderr, flush=True)
+        for stat in glob.glob("/proc/[0-9]*/stat"):               # what this run started (the door, step 4's program) goes with it; the tree stays
+            try:
+                if int(open(stat).read().rsplit(")", 1)[1].split()[1]) == os.getpid(): os.kill(int(stat.split("/")[2]), signal.SIGTERM)
+            except (OSError, ValueError, IndexError): pass
+        for x in ("running", "waiting"):
+            if os.path.exists(f"{h}/{x}"): os.remove(f"{h}/{x}")
+        os._exit(130)
+    signal.signal(signal.SIGINT, interrupted); signal.signal(signal.SIGTERM, interrupted)
+    try:
+        import base as B, story
+        keep = a.own and a.what == "4" and read(h + "/what.json") == {"step": 4, "own": True}
+        left = 0 if keep or a.drop else B.unanswered(h)
+        if left: die(f"{left} letters about your own log still wait for your answer, and this begins with a new tree: "
+                     "answer them (steps/you), or give --drop to throw them away")
+        if a.what == "check":
+            import step4
+            step4.check(a); return
+        step = int(a.what)
+        B.fresh(a.model, a.url, keep)
+        for name, x in (("what.json", {"step": step, "own": a.own}), ("last.json", {"model": a.model, "url": a.url})):
+            with open(f"{h}/{name}", "w") as f: json.dump(x, f)
+        if step == 4:
+            import step4
+            step4.own(a, events) if a.own else step4.lists(a)
+        else: story.own(step, a, events) if a.own else story.lists(step, a)
+    finally:
+        if os.path.exists(h + "/running"): os.remove(h + "/running")
+
+if __name__ == "__main__": main()

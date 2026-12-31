@@ -1,0 +1,153 @@
+This file covers the branch "declarations" of the base spec: the decl files a spec folder keeps, how each require is run against an object X, and what counts as fitting; edge cases are in decl-detail.md.
+
+# base: declarations
+
+← [base](readme.md)
+
+A spec folder explains what an object must do. Its decl files are mainly explanation: they give commands that show how to check each rule. A reader picks which requires to run, from a quick probe to all of them in a sandbox. X is the object and Y is the spec folder.
+
+Object, exec, `AOS_OBJ`: see main ([main.md](main.md)). Request: see aos-spec/base/req. `aos req` and `aos exec`: see [cmd/](cmd/readme.md).
+
+## A spec folder
+
+Y is a spec folder when it holds a decl file or an executable check. No other mark is needed, and no object writes a declaration about itself: nothing writes `X/.decl`.
+
+- X fits Y when every required require and every executable check of every place passes on X and no file or entry is bad. A failing optional require is listed but does not stop X from fitting.
+- A folder with no decl file and no executable check is not a spec: nothing fits it.
+- A decl file belongs to Y, not to X. The same X may be checked against any number of folders.
+
+## Places of decl files
+
+The four places for decl files and executable checks, in order:
+
+```
+Y/decl   Y/decl.json   Y/.decl   Y/.decl.json
+```
+
+- `Y/decl` and `Y/.decl` are each an executable file, one executable check (see [main-detail.md](main-detail.md)), or a folder.
+- In either folder, at any depth, `.json` files are decl files and other executable files are checks. Other files and names starting with `.` are skipped.
+- Files are taken in the byte order of their paths relative to the folder. Order affects only output; every place is read and all must pass.
+- A test run reads only top-level `Y/test/*.json` instead. It skips subfolders and other files, even executable scripts for requires.
+- None found: X does not fit.
+
+## Executable checks
+
+An executable check runs with no arguments, stdin from `/dev/null` and its own process group. It gets the caller's environment, then `AOS_OBJ` and `AOS_SPEC`, then the two reserved names (see "Environment"). No `envs` layer. See "Time limit". It passes on exit 0; nothing else is read. It may sub-check with `$AOS_DECL_CHECKER` like a require.
+
+## One decl file
+
+A decl file holds one decl entry. An entry is a string, an array or an object.
+
+- A string is one required Bash command, run as `/usr/bin/bash -c <string>`.
+- An array holds entries (strings, arrays or objects). All run in order. A failing element fails only itself: the others still run, as with separate decl files.
+- An object has the keys in the table.
+
+| Key | Meaning |
+|---|---|
+| `requires` | Array, required, may be empty: the commands that show how to check the rules (see "The two ways") |
+| `use` | String, or array of strings joined with no separator: the program that runs each require (see "Finding use"); defaults to `/usr/bin/bash` in the shell way and `aos-inst` in the stdin way |
+| `use-way` | `"shell"` or `"stdin"`; defaults to `"shell"`. Both this spelling and the older `use_way` are read. If both are present with different values, the entry is bad |
+| `envs` | Object: each value a string, or an array of strings joined with no separator; added to the environment (see "Environment"); defaults to adding nothing |
+
+`use`, `use-way` and `envs` may all be left out. The defaults are `/usr/bin/bash`, `"shell"` and nothing added.
+
+The recommended object form:
+
+```json
+{"use": "/usr/bin/bash", "use-way": "shell", "envs": {"WORD": "help"}, "requires": ["aos req \"$AOS_OBJ\" \"$WORD\""]}
+```
+
+A string file:
+
+```json
+"aos req \"$AOS_OBJ\" help"
+```
+
+An array file:
+
+```json
+["aos req \"$AOS_OBJ\" help", {"requires": ["aos req \"$AOS_OBJ\" state"]}]
+```
+
+- Other keys, such as `_note`, are ignored.
+- `{"$ref": "file#/pointer"}` may stand for any value in `envs`, `use` or `requires`, or for a whole entry. The file is relative to the decl file; an array of refs merges. The runner resolves it before anything in the entry runs.
+- A bad entry fails without running; other entries and files still run (see details).
+
+## The two ways
+
+### Shell way
+
+`"use-way": "shell"`, or `use-way` absent. Each require is a string, or an array of strings joined with no separator. The runner runs `<use> -c <string>`; `use` is `/usr/bin/bash` when absent. stdin is `/dev/null`. This is the preferred way.
+
+```
+{"use-way": "shell", "requires": ["aos req \"$AOS_OBJ\" help", "aos req \"$AOS_OBJ\" state"]}
+```
+
+- A require of any other type fails without running.
+
+### Stdin way
+
+With `"use-way": "stdin"`, the runner sends each require as one JSON line on stdin to `use`, which is `aos-inst` when absent.
+
+The format of an inst and the program aos-inst: [decl-stdin.md](decl-stdin.md).
+
+## Required and optional
+
+An executable check is always required.
+
+An inst object in a stdin-way entry may carry `"optional": true`. Every other require is required. A string entry, string require or array require is always required. To make a shell command optional, write it as an inst object in a stdin-way entry:
+
+```
+{"use-way": "stdin", "requires": [{"argv": ["sh", "-c", "..."], "optional": true}]}
+```
+
+## Finding use
+
+`use` is found as `execvp` finds a program, in both ways.
+
+- An absolute path is used as it is.
+- A name with a `/` that is not absolute (`./sh`) counts from the folder of the decl file it is written in.
+- A bare name is looked up in the `PATH` of the environment the require runs in (see "Environment").
+- If `use` is not found or not executable, each require of that entry fails.
+
+## Environment
+
+A require runs with these layers, a later one over an earlier:
+
+- The caller's environment.
+- `AOS_OBJ`, the absolute path of X, and `AOS_SPEC`, the absolute path of Y.
+- The entry's `envs`.
+- In the stdin way, the `envs` of the inst.
+
+The runner then sets two reserved names. Neither can be changed by `envs`.
+
+| Name | Value |
+|---|---|
+| `AOS_DECL_CHECKER` | The program running the check. A sub-check calls it: `"$AOS_DECL_CHECKER" "$AOS_OBJ" --spec "$AOS_SPEC/../req"` |
+| `AOS_DECL_BUSY` | The pairs being checked on the chain, one `X<TAB>Y` a line (see "Cycles") |
+
+## Time limit
+
+Each require and each executable check has 2000 ms. A stdin-way require with `timeout_ms` N has N + 1000 ms. On the limit the runner sends SIGTERM to the process group, waits 0.5 s, then sends SIGKILL; the require or executable check fails.
+
+## Result of a require
+
+Its exit code, and nothing else: 0 passes, anything else fails. A require killed by signal n has code 128+n.
+
+- Output is never read to decide. What the require prints is for people.
+- To decide by output, or by who answered, the require wraps that itself (`sh -c`, `grep -q`). A pipe that hides the exit code of its first command is the writer's own matter.
+
+## Cycles
+
+A require may check another X against another Y with the runner, as `make` calls `$(MAKE)`.
+
+- Each check adds its pair to `AOS_DECL_BUSY` before running requires.
+- A pair found already there counts as passed. Two specs that require each other end.
+
+## When a check runs
+
+Aos ships no command that runs decl files. A reader runs the requires they choose, by hand or with a program of their own. Nothing checks on start or on call, and a caller need not check first.
+
+- A require may do anything the writer wants. What it changes is the spec writer's own matter, as with `make check`.
+- Requires that change things or wait for time go in `Y/test/` and run only when a reader asks for them; the four places stay read-only.
+- A stopped X, an X that is a plain folder, and a missing X are checked the same way: the requires fail if they need X running.

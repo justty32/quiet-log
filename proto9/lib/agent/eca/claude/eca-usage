@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# eca-usage: measure how much of the Claude account's quota is used (aos-spec/agent/eca/eca-usage).
+# `eca-usage [-t S] X`, X the root of a running eca whose screen is open on an idle Claude Code (best a spare one that
+# does nothing else). The agent does it (the request "eca quota", ecaquota.py), so also when it is shut in: it checks
+# that the CLI is claude, idle, its input box empty (any doubt: refused with nothing typed), types /usage into the screen,
+# reads the panel's windows, closes it with Escape; this prints its one JSON line
+# {"at": <unix s>, "windows": [{"title", "used_pct", "left_pct", "resets"}], "complete": <bool>, "why": <when not complete>}
+# (complete and why only when the agent gives them: one started by an older aos does not). Nothing is sent to the model, and no tmux is run here.
+# Exit 0 read (or -h/--help: the help on stdout); 1 refused, nothing typed; 2 bad usage (-t not a number, not > 0 or over 120, an
+# unknown flag, no X or a second one); 4 typed /usage but no window could be read (Escape sent), or the request got no
+# whole answer. Errors: one "error: " line on stderr, stdout empty (argparse is L.AP, which raises instead of printing
+# its own usage and error).
+import json
+import os
+import sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_lib as L          # noqa: E402
+import ecatty               # noqa: E402
+
+WAIT = 15.0         # -t: how long the agent waits for the panel's windows after Enter
+WAIT_MAX = 120     # as ecaquota.WAIT_MAX
+SPARE = 60          # what the request may take beyond -t (the checks, typing, tmux)
+
+
+def fail(rc, msg):
+    sys.stderr.write(f'error: {msg}\n')
+    return rc
+
+
+def quota(x, wait):
+    """The request "eca quota" to x -> (0, the JSON line) or (exit code, why)."""
+    rc, text = L.req_capture(x, ['eca', 'quota', '-t', repr(wait)], timeout=wait + SPARE, maxout=ecatty.NOTE_MAX)
+    text = ecatty.clean(text).strip()      # the agent's word, and it is printed
+    said = L.one_line(text[len('error: '):] if text.startswith('error: ') else text, 1000)
+    if rc == 0:
+        try:
+            d = json.loads(text)
+            keep = {'at': d['at'], 'windows': d['windows']}
+            keep.update((k, d[k]) for k in ('complete', 'why') if k in d)
+            return 0, ecatty.clean(json.dumps(keep, ensure_ascii=False))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return 4, f'the answer of the agent at {x} is not the JSON line: {said[:200]}'
+    if rc in (126, 127):
+        return 1, f'no running agent at {x} ({said[:200]}); nothing typed'
+    if rc == 2 and 'usage: eca ' in text:      # an agent from before "eca quota": it answers with its usage line
+        return 1, f'the agent at {x} was started by an older aos: start it again once; nothing typed'
+    if rc in (1, 4):
+        return rc, said
+    if rc in (124, 125):
+        return 4, f'no whole answer from the agent at {x} ({said[:200]}); keys may have been typed'
+    return 1, f'{x} is no eca with a screen (eca quota exited {rc}: {said[:200]})'
+
+
+def main(argv):
+    ap = L.AP('aos-eca-usage', description='Read the Claude account\'s used quota from /usage in an '
+              'idle eca screen; one JSON line on stdout.')
+    ap.add_argument('-t', type=float, default=WAIT, metavar='S', help=f'wait for the panel this long (default {WAIT:g})')
+    ap.add_argument('x', metavar='X', help='the root of a running eca whose screen is open on an idle Claude Code')
+    if '-h' in argv or '--help' in argv:
+        print(ap.format_help().rstrip())
+        return 0
+    try:
+        a = ap.parse_args(argv)
+    except L.UsageError as e:      # L.AP raises instead of printing argparse's usage and error: one "error: " line
+        return fail(2, str(e).split('\n')[0])
+    if not 0 < a.t <= WAIT_MAX:
+        return fail(2, f'-t wants seconds > 0, at most {WAIT_MAX}, not {a.t:g}')
+    if not a.x:      # abspath('') is the current folder
+        return fail(2, 'X is empty; give the root of a running eca')
+    x = os.path.abspath(a.x)
+    rc, got = quota(x, a.t)
+    if rc:
+        return fail(rc, got)
+    print(got)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

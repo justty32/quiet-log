@@ -1,0 +1,273 @@
+# agentcalls.py: the calls a running agent answers on PROC/.sock and PROC/agent/.sock, dispatched to its parts; a mixin of agent.Agent.
+# The proc's own calls (ctl stop, state, src, log, cwd), the kernel domain handed to kernlib, "ext" and "agent ..." to the parts.
+# The plugs' words (eca, wca, attention, llm; agent goal, compact, timer, mail) go to the plug that lists them in PLUG 'calls'.
+import os
+
+import aos_lib as L
+import aos_later
+import aos_plain
+import aos_real
+import aos_use
+import userstate
+from agent_plug import call, method
+from agentbase import ASK_TIMEOUT, from_check, not_absolute, read_file, read_text, reply
+
+
+def kept_path(what, p):
+    """The absolute path p as the agent keeps it, its real one (aos_real): -> (path, '') or (None, why)."""
+    try:
+        return aos_real.real_of(p), ''
+    except aos_real.NoReal as x:
+        why = aos_plain.plain(f'{p}: {x}').replace('\n', '?').replace('\t', '?')
+        return None, f'{what}: cannot keep {why}; nothing set'
+
+
+class CallsMixin:
+    """the calls (aos-spec/proc and its log; "agent ..." and "agent history ..."): a mixin of agent.Agent."""
+
+    # ----- the calls -----
+    def handle(self, argv, stdin, out):
+        """PROC/.sock: the proc's own (ctl stop|pause|resume, state, status, src, log, cwd), the kernel domain (aos-spec/proc/kernel/as-kernel:
+        it is a kernel for its subagents) and the agent domain. Whatever changed is saved (kept across a restart). "llm ..."
+        (as-llm in aos-spec/llm/kernel) and any word a plug lists in 'calls_unlocked' go to it at once: no lock of the
+        agent's, nothing to save, so it is answered while a round runs, a call from that round too."""
+        m = method(self.PLUGS, 'calls_unlocked', tuple(argv[:1]))
+        if m: return getattr(self, m)(argv[1:], stdin, out)
+        if argv[:1] == [aos_use.READINGS] and argv[1:2] != ['help']:
+            k, parts = self.kernel, self.use_parts()      # read once: "ext rm" takes them away
+            # it only reads: nothing to save, no wait for our lock. A plain agent has no v1: an unknown call, as before
+            if k is not None or parts or argv[1:2] != [aos_use.FORMAT]:
+                return self.use_readings(k, parts, argv[1:], out)
+        try:
+            return self.handle1(argv, stdin, out)
+        finally:
+            self.save()
+
+    def handle1(self, argv, stdin, out):
+        usage = ('usage: ctl stop | status | src | log | cwd [set <abs>] | ext ls|add ... | kernel ... | agent ... | eca ... (an eca) | '
+                 'wca ... (a wca) | llm ... (carries llm) | help')
+        if not argv:
+            raise L.UsageError(usage)
+        rc = self.help_check(argv, out, lambda a: self.handle1(a, stdin, out))      # "help" in aos-spec/base/call
+        if rc is not None:
+            return rc
+        head, rest = argv[0], argv[1:]
+        if head == 'ctl':     # "ctl stop" in aos-spec/proc
+            u = ('usage: ctl stop   (the proc\'s ctl; pause, resume, cancel, retry are "agent ctl ...")')
+            if rest == ['stop']:
+                self.stop()
+                return 0
+            if rest[:1] in (['pause'], ['resume']):     # "X ctl pause is not agent ctl pause" in aos-spec/agent: this agent does not do the proc's pause / resume
+                return reply(out, 2, f'ctl {rest[0]} is not supported by this agent; "agent ctl {rest[0]}" is a different '
+                                     'thing')
+            raise L.UsageError(u)
+        if head == 'cwd':     # "cwd and cwd set" in aos-spec/proc/cwd (optional): cwd, cwd set <abs>
+            if not rest:
+                out.write((self.cwd or os.getcwd()) + '\n')
+                return 0
+            if rest[0] == 'set' and len(rest) == 2:
+                bad = L.path_check('cwd set', rest[1], 'a cwd is a unix folder (give an absolute path)')
+                if bad:
+                    return reply(out, *bad)
+                c, why = kept_path('cwd set', rest[1])
+                if why:
+                    return reply(out, 1, why)
+                if not os.path.isdir(c):
+                    return reply(out, 1, f'cwd set: {c} is not a folder')
+                with self.cv:
+                    self.cwd = self.cwd_set = c
+                call(self, self.PLUGS, 'cwd_set', c)      # the plugs at cwd_set (timer: a target it runs itself runs in the agent's cwd now)
+                return 0
+            raise L.UsageError('usage: cwd | cwd set <absolute folder>')
+        if head == 'ext':        # X ext: the domains on X ("Each level manages its own" in aos-spec/base/ext; extdom.py, agentext.ext_plug)
+            return self.ext_call('X', rest, out)
+        if rest[:1] == ['ext'] and self.ext_here(head):     # X <subdomain> ext (registered in Agent.DOMS)
+            return self.ext_call(head, rest[1:], out)
+        if head == 'kernel':     # X ext has kernel: X kernel exec ... (three cuts); else no kernel here ("How to carry it" in aos-spec/proc/kernel/as-kernel)
+            if self.kernel is None:
+                raise L.UsageError(self.ext_missing('kernel'))
+            return self.kernel.cmd(rest, stdin, out)
+        if head in ('state', 'status'):    # the proc's state (= the file PROC/state); the agent's is "agent status"
+            if rest:
+                raise L.UsageError(f'{head} takes no arguments (nothing done)')
+            out.write(read_file(os.path.join(self.proc, 'state')) if self.proc else 'running\n')
+            return 0
+        if head == 'src':      # `src`, `src diff`, `src merge` (agentfollow; "Following the source" in aos-spec/agent)
+            return self.h_src(rest, out)
+        if head == 'log' and not rest:     # "How to read it" in aos-spec/proc/log: the last 20 lines (at most 1 KB, from a whole line)
+            b = L.log_tail(L.find_log(self.proc)) if self.proc else None     # "Finding the file" in aos-spec/proc/log: X/log, then X/log.*
+            if b is None:
+                return reply(out, 1, f'{self.root()} keeps no log (no {self.root()}/log nor {self.root()}/log.*: started '
+                                     'without --log, or with a name X log does not find)')
+            out.write(b)
+            return 0
+        if head == 'agent':
+            return self.h_agent(rest, stdin, out)
+        m = method(self.PLUGS, 'calls', (head,))      # a plug's word at X: eca, wca, attention, llm (PLUG 'calls')
+        if m: return getattr(self, m)(rest, stdin, out)
+        raise L.UsageError(f'unknown call "{" ".join(argv)}" (nothing done); {usage}')     # "Unknown calls" in aos-spec/proc
+
+    def wait_refused(self, what, force, pid=None):
+        """"ask from inside a round" in aos-spec/agent: why the caller of this call may not wait here (what: 'ask' | 'chat' | ...: ecaheld.CALLS), said by
+        a plug (eca: its slot of the eca kernel would be held meanwhile), or None. force: the caller's --force, never refused. pid: who waits (None: the one on the other end of the call)."""
+        return None if force else next((w for w in call(self, self.PLUGS, 'wait_refused', what, pid or L.peer_pid()) if w), None)
+
+    def h_agent(self, argv, stdin, out):
+        if not argv:
+            raise L.UsageError('usage: agent say|ask|listen|chat|ctl|status|history|clear|system|llm|tools|hook|emit|goal|tokens|'
+                               'compact|timer|mail|ext ...')
+        sub, rest = argv[0], argv[1:]
+        if sub in ('say', 'ask'):
+            p = L.AP(f'agent {sub}')
+            p.add_argument('--queue', action='store_true')
+            p.add_argument('--from', dest='frm')     # "--from" in aos-spec/agent/from: who said it (an absolute root; not checked)
+            p.add_argument('--image', action='append', default=[])     # "Attaching images" in aos-spec/agent/image: a picture, an absolute path; can be given again
+            if sub == 'ask':
+                p.add_argument('-t', '--timeout', type=float, default=ASK_TIMEOUT)
+                p.add_argument('--force', action='store_true')      # "ask from inside a round" in aos-spec/agent: not refused then
+                p.add_argument('-k', '--keep-waiting', action='store_true')    # "ask on a failed llm call" in aos-spec/agent: do not end when the round stops
+            # "say" in aos-spec/agent (its details): the words may be several; a word starting with "-" is
+            # read as a flag wherever it is (before, after or among the words: "hi -t 5 there" = the words "hi there",
+            # 5 s); after "--" all is words; one quoted argument ("fix the -t bug") is one word; an unknown -x is a usage
+            # error ("say" in aos-spec/agent).
+            p.add_argument('text', nargs='*')
+            a = L.parse_words(p, rest)
+            if sub == "ask" and a.timeout <= 0:
+                raise L.UsageError('agent ask: -t must be more than 0 seconds')
+            if a.frm is not None and from_check(a.frm):
+                return reply(out, *from_check(a.frm))
+            why = self.wait_refused('ask', a.force) if sub == 'ask' else None      # before stdin is read and the pictures copied
+            if why:
+                return reply(out, 1, why)
+            frm = os.path.normpath(a.frm) if a.frm else None
+            text = read_text(a.text, stdin)
+            if not text.strip() and not a.image:      # "Attaching images" in aos-spec/agent/image: with a picture the words can be none
+                raise L.UsageError(f'agent {sub}: empty message (give it in argv or on stdin)')
+            media = []
+            if a.image:      # taken in before the message is: one that is not right = the message is not taken (exit 2)
+                rc, media = self.media_take(a.image)
+                if rc:
+                    return reply(out, rc, media)
+            if sub == 'ask':
+                rc, ans = self.ask(text, a.queue, a.timeout, a.keep_waiting, frm, media)
+                return reply(out, rc, ans)
+            return reply(out, *self.say(text, a.queue, frm=frm, media=media))
+        if sub == 'listen':
+            force, rest = '--force' in rest, [w for w in rest if w != '--force']
+            if len(rest) > 1:
+                raise L.UsageError('usage: agent listen [--force] [<id>]')
+            get = (lambda end: self.listen(rest[0], end)) if rest else self.listen_next
+            got = get(0)      # what is there already is given to anyone; None: it would wait
+            if got is None:
+                why = self.wait_refused('listen', force)
+                got = (1, why) if why else get(None)
+            return reply(out, *got)
+        if sub == 'chat':
+            p = L.AP('agent chat')
+            p.add_argument('-k', '--keep-waiting', action='store_true')    # "chat on a failed llm call" in aos-spec/agent: as ask -k
+            p.add_argument('--force', action='store_true')      # as ask --force
+            p.add_argument('--from', dest='frm')       # "--from" in aos-spec/agent/from: for every line it reads
+            a = p.parse_args(rest)
+            if a.frm is not None and from_check(a.frm):
+                return reply(out, *from_check(a.frm))
+            why = self.wait_refused('chat', a.force)
+            if why:
+                return reply(out, 1, why)
+            return self.chat(stdin, out, a.keep_waiting, os.path.normpath(a.frm) if a.frm else None)
+        if sub == 'ctl':
+            usage = ('usage: agent ctl pause [-t S] [--force] | resume | cancel [<id>] | retry [<id>]   (no stop here: the proc\'s '
+                     '"ctl stop" does that)')
+            if not rest or rest[0] not in ('pause', 'resume', 'cancel', 'retry'):
+                raise L.UsageError(usage)
+            if rest[0] in ('cancel', 'retry') and len(rest) == 2 and not rest[1].startswith('-'):
+                return reply(out, *self.ctl(rest[0], mid=rest[1]))
+            if rest[0] != 'pause':
+                if len(rest) != 1:
+                    raise L.UsageError(usage)
+                return reply(out, *self.ctl(rest[0]))
+            p = L.AP('agent ctl pause')
+            p.add_argument('-t', '--timeout', type=float)       # "ctl pause" in aos-spec/agent: none = no limit
+            p.add_argument('--force', action='store_true')      # "ask from inside a round" in aos-spec/agent: not refused then
+            a = p.parse_args(rest[1:])
+            if a.timeout is not None and a.timeout <= 0:
+                raise L.UsageError('agent ctl pause: -t must be more than 0 seconds')
+            why = self.wait_refused('pause', a.force) if a.timeout is None and self.state == 'busy' else None      # else it is there at once, or ends by -t
+            return reply(out, *((1, why) if why else self.ctl('pause', a.timeout)))
+        if sub in ('status', 'state'):
+            if rest:
+                raise L.UsageError(f'agent {sub} takes no arguments (nothing done)')
+            node = self.user_node_line()      # aos-spec/proc/kernel/user.md; it reads a file, so not under the lock
+            with self.cv:
+                text = self.state_text + userstate.status_line(self.proc) + node     # "user-state" in aos-spec/agent/attention
+            out.write(text)      # after the lock: a reader may stall
+            return 0
+        if sub == 'history':
+            return self.h_history(rest, stdin, out)
+        if sub == 'clear':      # "clear" in aos-spec/agent: a new conversation (agenthist.py); not an extension
+            return self.h_clear(rest, out)
+        if sub == 'system':
+            if not rest:
+                with self.cv:
+                    s = self.system
+                out.write(s if not s or s.endswith('\n') else s + '\n')
+                return 0
+            if rest == ['set']:
+                text = stdin.read().decode('utf-8', 'replace')
+                with self.cv:
+                    self.system = text
+                return 0
+            raise L.UsageError('usage: agent system [set]')
+        if sub == 'llm':
+            if not rest:
+                with self.cv:
+                    words = next((w for w in call(self, self.PLUGS, 'llm_shown', self.llm) if w), self.llm)      # eca: the values of its --env hidden
+                    text = aos_later.text(words) + '\n' if words else '\n'     # unreplaced ("Words with $")
+                out.write(text)
+                return 0
+            if rest[0] == 'timeout':        # "llm timeout" in aos-spec/agent/timeout: how long one llm call may take
+                return self.h_llm_timeout(rest[1:], out)
+            if rest[:2] == ['set', '--']:    # "--" before the path is taken and dropped (argparse habit)
+                rest = ['set'] + rest[2:]
+            if rest[0] == 'set' and len(rest) >= 2:   # everything after the path is kept as the llm's own argv (not parsed here)
+                # "Registered by a request" in aos-spec/base/req: an absolute path or a replaced word ($AOS_...), kept as
+                # written; target checked with it replaced now (later-detail.md), all replaced again at each call
+                why = aos_later.refused(rest[1:])
+                if why:
+                    return reply(out, 2, f'agent llm set: {why}; nothing set')
+                bad = None if aos_later.is_replaced(rest[1]) else not_absolute('agent llm set', rest[1])
+                if bad:
+                    return reply(out, *bad)
+                target, why = (rest[1], '') if aos_later.is_replaced(rest[1]) else kept_path('agent llm set', rest[1])
+                if why:
+                    return reply(out, 1, why)
+                words = [target] + rest[2:]
+                try:
+                    path = aos_later.replace(words[:1])[0]       # only target is checked now ("Registered by a request")
+                except aos_later.CannotCall as e:
+                    return reply(out, 1, f'cannot call {words[0]}: {e}')
+                if not L.runnable(path):
+                    return reply(out, 1, f'cannot call {path}')
+                with self.cv:
+                    self.llm = words
+                self.llm_unwarn()       # agent/source.md: fixed with llm set, the start's warning goes
+                return 0
+            raise L.UsageError('usage: agent llm [set <path> [args...] | timeout [<seconds> | default]]')
+        if sub == 'tools':
+            return self.h_tools(rest, stdin, out, getattr(out, 'c', None))
+        if sub == 'hook':
+            return self.h_hook(rest, out)
+        m = method(self.PLUGS, 'calls', ('agent', sub))      # a plug's word at agent: goal, compact, timer, mail (PLUG 'calls')
+        if m: return getattr(self, m)(rest, stdin, out)
+        if sub == 'tokens':      # "tokens" in aos-spec/agent/tokens
+            p = L.AP('agent tokens')
+            p.add_argument('-j', '--json', action='store_true')
+            a = p.parse_args(rest)
+            out.write(self.tokens(a.json))
+            return 0
+        if sub == 'ext':         # X agent ext: goal, compact, tools-call, llm-self, aos-mcp
+            return self.ext_call('agent', rest, out)
+        if sub == 'emit':
+            if len(rest) != 1:
+                raise L.UsageError('usage: agent emit <event>   (the content on stdin)')
+            return reply(out, *self.emit(rest[0], stdin.read()))
+        raise L.UsageError(f'agent: unknown command "{sub}"')

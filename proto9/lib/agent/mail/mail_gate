@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# mail_gate: a notify hook that can stand in for mail_notify ("mail_gate" in aos-spec/agent/mail/impl); the agent is not changed.
+# Hang the same file on three events of one agent; it tells them apart by AOS_HOOK_EVENT:
+#   new_mail: each letter goes through the rules file (first rule that matches wins, else "default", else hold):
+#     drop = never told (the letter stays in the mailbox, mail ls shows it); now = told at once;
+#     hold = told at once when the agent is free (below), else kept for the summary below.
+#     What is told at once is said in exactly mail_notify's words (only the letters told).
+#     The "unread" of the event at start goes to the summary (said at once when the agent is free, or when one of them
+#     is "now"; else at the next idle).
+#   status: when the agent turns idle ("to": "idle", and it is free now); eca_stop: emitted by eca-a2a-hook when the
+#     Claude Code in the eca screen ends a turn (Stop, StopFailure, an Interrupt of the marked turn), whatever started
+#     it (a person typing in the screen, or a round of the agent put in by eca-a2a); when the agent is free then: mail
+#     ls --new -a -j; the letters not dropped and not told yet are said in one line: "[mail] N unread: #n ...; #m ....
+#     Read: <how>", <how> naming the tool mail_show when the agent has mail_show and mail_send, else the command "mail
+#     show <n>"; nothing when there is none. A letter read meanwhile is not in --new, so it is never told.
+# "Free" = line 1 of <agent>/agent/status is idle (busy, paused, stopping hold; an eca's round is busy) and no turn of the
+# CLI in the eca screen is running: <agent>/eca/busy (written by eca-a2a-hook at UserPromptSubmit, removed at Stop,
+# StopFailure, SessionStart and the Interrupt of that turn) is there, not older than BUSY_MAX_S, the screen is still
+# open (tmux), and the CLI's conversation does not end with "[Request interrupted by user..." after it (an Esc in the
+# screen runs no Stop).
+# "hold_when_context_over": N in the rules file: before hold letters are told (at once or in a
+# summary), the agent's context is looked at; over N tokens they are kept (now letters are told all the same), looked at
+# again at the next summary, and one English line "<time> mail_gate: context ... held ..." goes to <agent>'s log when it keeps one (once per
+# set of letters held). The context: an eca on claude (X/eca/session.json): the last assistant message of Claude Code's
+# conversation file (<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session>.jsonl, read from its end only), its usage
+# input + cache read + cache write; else "agent tokens -j": last.ctx, or (not an eca) last.in. Not known = not over.
+# Which letters were told is kept in <agent>/agent/mail-gate-told.json (so a summary never repeats one, and the round a
+# summary starts does not summarize it again); the "letters" of an event are taken out of it, the "unread" ones
+# (announced before) stay.
+# Rules file: $AOS_MAIL_GATE_RULES, else <agent source>/agent/mail-gate.json (the source from "<agent> src", "src" in aos-spec/proc).
+# No rules file = everything hold. A rules file that cannot be read or is not right = no rules file, and one English line
+# "<time> mail_gate: ..." in <agent>'s log when it keeps one (once per new problem). Format:
+#   {"rules": [{"from": "*/thinking-recorder", "topic": "quotes", "do": "drop"},
+#              {"from": "*/boss", "do": "now"}, {"title": "*urgent*", "do": "now"}],
+#    "default": "hold", "hold_when_context_over": 150000}
+#   from, title: a glob (fnmatch, case kept) on the whole value; topic: a string or a list of strings, equal to one.
+# Says to the agent with "aos req <agent> agent say --from ..." like mail_notify; exits 0 when there is nothing to say.
+# This entry reads the event and the state and hands it on: mailgatetell.py (what is said), mailgaterules.py (rules, state,
+# log), mailgatefree.py (free, context, the calls to the agent).
+import json, os, sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+from mailgaterules import load_state, save_state  # noqa: E402
+from mailgatetell import on_idle, on_new_mail  # noqa: E402
+import platpath  # noqa: E402
+
+
+def screen_open(agent):
+    """The eca screen of this agent is still there (ecalib.screen_open: its own tmux server); True when that cannot be
+    asked (the mark then counts until BUSY_MAX_S)."""
+    try:
+        import ecalib
+        return ecalib.screen_open(agent)
+    except Exception:      # noqa: BLE001 -- a check that cannot run must not stop the hook
+        return True
+
+
+def main():
+    try:
+        e = json.load(sys.stdin)
+    except Exception:
+        return 0
+    if not isinstance(e, dict):
+        return 0
+    agent = e.get('agent')
+    if not isinstance(agent, str) or not platpath.is_abs(agent):
+        return 0
+    ev = os.environ.get('AOS_HOOK_EVENT') or e.get('event') or ''
+    st = load_state(agent)
+    if ev == 'new_mail':
+        on_new_mail(agent, e, st, screen_open)
+    elif ev in ('status', 'eca_stop'):
+        on_idle(agent, e, st, screen_open)
+    else:
+        return 0
+    save_state(agent, st)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

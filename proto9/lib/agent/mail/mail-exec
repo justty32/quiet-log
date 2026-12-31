@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# mail-exec: the X/agent/mail/.exec of a running agent, the delivery program: `put` (the letter on stdin) or `help`.
+# "The delivery program is always there" in aos-spec/agent/mail; X/agent/mail/.exec is a stub that runs this file (meta.json maps
+# .exec to it), put there by the agent when it first starts. Run by whoever calls, never by X; it takes only `put` and `help` (anything else:
+# usage, exit 2; other mail commands are requests: aos req X agent mail ...). When X's agent answers on X/agent/.sock, the
+# letter goes there as the request "mail put"; when it does not (X stopped or asleep), it checks the letter and puts it
+# in X/agent/mail/spool/ for X to take in when it starts (exit 0, one English line). When X/agent/.sock is a unix socket
+# that lets no more callers wait (a full queue), X is busy, not away: exit 126, one English line, nothing spooled. No log
+# (the caller runs it); a failure says why in English on stdout ("error: " in front); nothing on stderr.
+import os, sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home, aos_path.py included ("Programs do not write into it" in aos-spec/base/home)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_lib as L
+import aos_req
+import aos_sock
+from aos_mt import obj_of_self
+import mailput
+import mailspool as M
+
+MAIL = obj_of_self(sys.argv[0]) or (os.path.dirname(os.path.abspath(sys.argv[0])) if os.path.basename(sys.argv[0]) == '.exec'
+                                    else None)      # X/agent/mail: the folder the stub or `aos exec` ran this for
+if MAIL is None:      # run from the install by its own path: no mailbox to put into
+    sys.stdout.write(L.err_text('run me as <agent root>/agent/mail/.exec (or aos exec <agent root>/agent/mail), not from the '
+                                'install\n'))
+    sys.exit(2)
+X = os.path.dirname(os.path.dirname(MAIL))
+os.environ.pop('AOS_OBJ', None)
+os.environ.pop('AOS_OP', None)
+ASOCK = os.path.join(X, 'agent', '.sock')
+BUSY = 126      # exit code: X runs and the letter is surely not in (the same code as through the door)
+
+
+def running():
+    """X's agent answers on X/agent/.sock (a unix socket or a pointer file; one that refuses = nobody there: "Cannot connect" in aos-spec/base/req).
+    BlockingIOError when the unix socket's queue is full: it runs, and the letter cannot be handed in now."""
+    try:
+        aos_sock.connect(ASOCK).close()
+        return True
+    except BlockingIOError:      # an OSError too: caught here, or it would read as "not running" and the letter would lie unread
+        raise
+    except aos_sock.NoAnswer:      # it runs, too busy to say "ok" in time: not for the spool
+        return True
+    except (OSError, aos_sock.NotOk):
+        return False
+
+
+def main(argv):
+    try:      # "help" in aos-spec/base/call: help, help put, put help print what it takes and do nothing
+        rc = L.help_at(argv, [M.PUT_ROW, L.HELP_ROW], sys.stdout)
+    except L.UsageError as e:
+        sys.stdout.write(L.err_text(str(e)))
+        return 2
+    if rc is not None:
+        return rc
+    if argv != ['put']:
+        sys.stdout.write(f'usage: {X}/agent/mail/.exec put   (the letter on stdin; "put" in aos-spec/agent/mail). Other mail commands are '
+                         f'requests to the agent: aos req {X} agent mail ...\n')
+        return 2
+    try:
+        up = running()
+    except BlockingIOError:
+        sys.stdout.write(L.err_text(f'mail put: {mailput.busy(X, "it lets no more callers wait now")}'))
+        return BUSY
+    if up:      # hand it to the agent on its .sock; its o frames to our stdout, e to our stderr, its N is ours
+        rc = aos_req.print_reply(ASOCK, ['mail', 'put'])
+        os._exit(rc)     # do not wait for the stdin pump thread (a stdin left open made python abort, 134)
+    raw = sys.stdin.buffer.read(M.MAIL_MAX + 1)      # 1 MiB, as through the door
+    why = M.check_letter(raw)[1] if len(raw) <= M.MAIL_MAX else M.too_big_why()
+    if why:
+        sys.stdout.write(L.err_text(f'mail put: not taken: {why}'))
+        return 1
+    try:      # the spool folder opened without following a link; a cap on the whole spool (mailspool.spool_put)
+        d = os.open(M.spool_dir(X), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:      # the very bytes checked (written out again they could be larger than checked)
+            M.spool_put(d, raw, M.limits_of(X))
+        finally:
+            os.close(d)
+    except (OSError, M.SpoolFull) as e:
+        sys.stdout.write(L.err_text(f'mail put: not taken: {M.shown_root(X)} is not running and its spool '
+                                    f'{M.shown_root(M.spool_dir(X))} cannot take it ({getattr(e, "strerror", None) or e})'))
+        return 1
+    print(M.not_running_text(X))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

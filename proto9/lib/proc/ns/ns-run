@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# ns-run: what the kernel runs for a proc shut in (kernns.py): signals in, the target's exit code out, nothing left behind.
+# `ns-run [systemd-run ... --] BWRAP [bwrap options...] -- PROGRAM` ("A proc shut in is still a proc" in aos-spec/proc/ns):
+# bwrap starts in a process group of its own (the kernel's SIGTERM to this one's group reaches only this one), with the
+# fds the kernel opened for it; SIGTERM and SIGINT go on to the program itself, not to the layer around it (with a pid
+# namespace bwrap's pid 1 passes nothing on; the program is its child); it ends with the program's exit code, or by the
+# same signal. All it starts gets a new empty session keyring (nskeys.py).
+# When the program ends, what is left inside is killed: with a pid namespace bwrap does it, without one this
+# kills bwrap's process group and then everything of this account in the box's mount namespace. Killed itself (SIGKILL):
+# bwrap --die-with-parent takes the program with it, and a reaper in a session of its own (started when there is no pid
+# namespace; it sees this one's end as EOF on a pipe) sweeps the box's mount namespace. Both keep that namespace open until
+# they are done: the system gives the number of one that is gone to the next box at once, and the sweep would hit that box. The
+# kernel gone (this one handed to another parent): SIGTERM inside, after 5 s SIGKILL to all of it.
+import json, os, signal, subprocess, sys, threading, time
+
+_D = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [_D, os.path.join(_D, '../../base'), os.path.join(_D, '../../base/plat')]
+sys.dont_write_bytecode = True      # nothing is cached into the home
+import aos_procstat      # noqa: E402
+import nskeys      # noqa: E402
+
+KILL_WAIT = 5       # the kernel's own wait ("kill lets it stop itself first" in aos-spec/proc/kernel) when it is gone
+FD_OPTS = ('--bind-fd', '--ro-bind-fd', '--ro-bind-data', '--seccomp')     # bwrap options followed by an fd the kernel opened
+
+
+def children(pid):
+    """The pids whose parent is pid (/proc/<pid>/task/*/children; a scan of /proc when that is missing)."""
+    out = []
+    try:
+        for t in os.listdir(f'/proc/{pid}/task'):
+            with open(f'/proc/{pid}/task/{t}/children') as fh:
+                out += [int(x) for x in fh.read().split()]
+        return out
+    except OSError:
+        pass
+    for d in os.listdir('/proc'):
+        if d.isdigit():
+            try:
+                if int(aos_procstat.stat(d)[1]) == pid:
+                    out.append(int(d))
+            except (OSError, ValueError, IndexError):
+                pass
+    return out
+
+
+def box_mount_ns(init):
+    """An fd on the mount namespace of bwrap's child (the box's own; open, its number is no other's), or None when it
+    cannot be opened or is the one this runs in."""
+    try:
+        ns = os.open(f'/proc/{init}/ns/mnt', os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    if os.path.samestat(os.fstat(ns), os.stat('/proc/self/ns/mnt')):
+        os.close(ns)
+        return None
+    return ns
+
+
+def sweep(ns):
+    """SIGKILL every process of this account in the mount namespace open as ns (a child that ran setsid has left bwrap's group;
+    with no pid namespace nothing else holds it); never this one. Twice: a fork between the two scans is caught."""
+    if ns is None:
+        return
+    box = os.fstat(ns)
+    for _ in range(2):
+        for d in os.listdir('/proc'):
+            if d.isdigit() and int(d) != os.getpid():
+                try:
+                    if os.stat(f'/proc/{d}').st_uid == os.getuid() and os.path.samestat(os.stat(f'/proc/{d}/ns/mnt'), box):
+                        os.kill(int(d), signal.SIGKILL)
+                except OSError:
+                    pass
+
+
+def start_reaper(ns, group):
+    """Fork a watcher that outlives this one however this one ends (SIGKILL included): in a session of its own, so the
+    kernel's killpg of this group misses it, with only the read end of a pipe whose write end stays open here.
+    On EOF it kills bwrap's group and sweeps ns, then exits. (No threads exist yet, so fork is safe.)"""
+    rd, wr = os.pipe()
+    if os.fork():
+        os.close(rd)
+        return wr      # kept open until this process ends
+    try:
+        os.setsid()
+        os.chdir('/')
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGPIPE):
+            signal.signal(sig, signal.SIG_IGN)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        lo, hi = sorted((rd, ns))      # every fd but the pipe's read end and the namespace
+        os.closerange(3, lo)
+        os.closerange(lo + 1, hi)
+        os.closerange(hi + 1, 1 << 16)
+        while os.read(rd, 1):
+            pass
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except OSError:
+            pass
+        sweep(ns)
+    finally:
+        os._exit(0)
+
+
+def main(argv):
+    b = next((i for i, x in enumerate(argv) if os.path.basename(x) == 'bwrap'), None)
+    if b is None or '--' not in argv[b:] or len(argv) < b + 3:
+        print('usage: ns-run [systemd-run ... --] BWRAP [bwrap options...] -- PROGRAM   (what the kernel runs for a proc shut in)')
+        return 2
+    why = nskeys.join_new()
+    if why:
+        print(f'not started: a session keyring of its own cannot be made ({why})')
+        return 1
+    parent = os.getppid()
+    r, w = os.pipe()
+    opts = argv[b + 1:b + argv[b:].index('--')]      # the fds the kernel opened for bwrap (FD after these options)
+    fds = tuple(dict.fromkeys(int(opts[i + 1]) for i, o in enumerate(opts[:-1]) if o in FD_OPTS))
+    pidns = '--unshare-pid' in opts
+    p = subprocess.Popen(argv[:b + 1] + ['--info-fd', str(w)] + argv[b + 1:], pass_fds=(w,) + fds, process_group=0)
+    for fd in fds:
+        os.close(fd)
+    os.close(w)
+    info = b''
+    while True:     # bwrap writes {"child-pid": N} once the sandbox is there, then closes it (or fails: nothing)
+        b = os.read(r, 4096)
+        if not b:
+            break
+        info += b
+    os.close(r)
+    try:
+        init = int(json.loads(info.decode() or '{}').get('child-pid') or 0)
+    except (ValueError, AttributeError):
+        init = 0
+
+    box_ns = None if pidns else box_mount_ns(init)      # with a pid namespace bwrap's pid 1 takes all of it
+    found = []
+    if box_ns is not None:
+        start_reaper(box_ns, p.pid)
+
+    def program():
+        """The program's pid out here: the first child of bwrap's pid 1 inside (init), or init itself when there is no
+        pid namespace (then bwrap runs the program as its first child); found once, kept."""
+        if not pidns:
+            return init
+        end = time.time() + 1
+        while not found and init and time.time() < end and p.poll() is None:
+            c = children(init)
+            if c:
+                found.append(min(c))
+            else:
+                time.sleep(0.01)
+        return found[0] if found else 0
+
+    def pass_on(sig, _f=None):
+        q = program()
+        try:
+            os.kill(q or init or p.pid, sig)
+        except OSError:
+            pass
+
+    program()
+    signal.signal(signal.SIGTERM, pass_on)
+    signal.signal(signal.SIGINT, pass_on)
+
+    def orphan_watch():      # the kernel was killed (kill -9): stop it as "kill lets it stop itself first" in aos-spec/proc/kernel says, then make sure all of it is gone
+        while p.poll() is None:
+            if os.getppid() != parent:
+                pass_on(signal.SIGTERM)
+                end = time.time() + KILL_WAIT
+                while p.poll() is None and time.time() < end:
+                    time.sleep(0.05)
+                for q in (init, p.pid):
+                    try:
+                        os.kill(q, signal.SIGKILL)
+                    except OSError:
+                        pass
+                sweep(box_ns)
+                return
+            time.sleep(0.2)
+    threading.Thread(target=orphan_watch, daemon=True).start()
+    rc = p.wait()
+    try:      # without a pid namespace: what the program left running in bwrap's group goes with it
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    sweep(box_ns)      # what ran setsid is not in that group
+    if rc < 0:
+        rc = 128 - rc
+    if 128 < rc < 128 + 65 and rc - 128 not in (signal.SIGSTOP, signal.SIGTSTP):     # the program died of a signal
+        if rc - 128 != signal.SIGKILL:      # SIGKILL has no handler to put back (signal.signal would raise: exit 1)
+            signal.signal(rc - 128, signal.SIG_DFL)
+        os.kill(os.getpid(), rc - 128)
+        time.sleep(1)
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

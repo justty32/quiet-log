@@ -1,0 +1,22 @@
+#!/usr/bin/env -S python3 -I
+"""stay: the program that stays alive for the tests: writes its pid down, then waits for a signal."""
+# The pid goes to <proc>/pids, or to the file in $1, one line a start. STAY_TERM_WAIT=S in its env: it ends S seconds after
+# SIGTERM, <proc>/term is written first.
+import os, signal, sys, time
+
+WAIT = float(os.environ.get('STAY_TERM_WAIT') or 0)
+here = os.environ.get('AOS_PROC_SELF', '.')
+
+
+def term(*_):
+    open(os.path.join(here, 'term'), 'w').close()
+    time.sleep(WAIT)
+    os._exit(0)
+
+
+if WAIT:
+    signal.signal(signal.SIGTERM, term)
+with open(sys.argv[1] if sys.argv[1:] else os.path.join(here, 'pids'), 'a') as fh:
+    fh.write(f'{os.getpid()}\n')
+while True:
+    signal.pause()

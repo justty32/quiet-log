@@ -1,0 +1,24 @@
+{
+ "name": "powershell",
+ "description": "Run a PowerShell command in the cwd (the agent's own folder when the agent was given none). This is PowerShell on Windows, not bash: write PowerShell, not sh. It is Windows PowerShell 5.1 unless PowerShell 7 is installed, so write for 5.1: no && or || (use ; or if ($?) {...}), and > writes UTF-16 (to write a text file, use the file tools). Write paths with \\: PowerShell takes / too, but some Windows programs read it as an option. No profile, nothing can ask you anything, stdin closed, a small clean environment: no tokens or keys. Prints stdout and stderr together, then a last line \"exit: <code>\", or \"timeout after N s\" (then it and all it started were ended). All the command started is ended when the command ends: nothing can be left running in the background; when the agent ends, it is ended too. The handbook page on-windows ($AOS_HOME/doc/handbook/on-windows.md) says how the commands of the other pages are typed here. Long output: the first 8 KB and the last 8 KB, with a line saying how many bytes were left out.",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "command": {
+    "type": "string",
+    "minLength": 1,
+    "description": "the PowerShell command; it may hold newlines"
+   },
+   "timeout": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 290,
+    "description": "seconds before it is ended, default 120, at most 290 (more is refused)"
+   }
+  },
+  "required": [
+   "command"
+  ],
+  "additionalProperties": false
+ }
+}

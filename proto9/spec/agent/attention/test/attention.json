@@ -1,0 +1,10 @@
+{"use_way": "stdin", "_note": "0: attention status probes the kind; then on the private fixture node: as-attention (off and back on, fixture letters, asker tools), main-user (next, later, answer, drop, user-state), main (ask, notify, check, record, listen, rm, get, ls), standard (live standard and limits, order, batch).",
+ "envs": {"AT2_UNKNOWN": "error: unknown call \"attention status\"", "AT2_WITHDRAWN": "withdrawn", "AT2_OVER": "over limit 1 (waiting each now): used 2, max 1"},
+ "requires": [
+   ["aos", "req", {"$env": "AOS_OBJ"}, "attention", "status"],
+   {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/as-attention.sh"}], "timeout_ms": 10000},
+   {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/main-user.sh"}], "timeout_ms": 10000},
+   {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/main.sh"}], "timeout_ms": 10000},
+   {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/standard.sh"}], "timeout_ms": 10000}
+ ]
+}

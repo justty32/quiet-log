@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""compact_idle: a "done" notify hook: an agent idle for almost as long as its prompt cache lives saves its notes in one round and is compacted.
+
+aos-spec/agent/compact/idle (shipped as sugar, not hung by default). Three calls:
+  compact_idle [--no-save]              the hook: (re)sets the one timer compact-idle on the event's agent X
+  compact_idle [--no-save] --due T X    that timer: looks whether it pays, then asks X to save (--no-save: compacts at once)
+  compact_idle --compact X              the timer the save round's own done sets: X agent compact
+X/agent/compact_idle (the time, 50m), compact_idle_thres (tokens, 50000), compact_idle_last_say (the text) are the owner's, one file each;
+X/agent/compact_idle.json is ours: the id of the save round's message while there is one, and what was done last and why."""
+import contextlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+ME = os.path.realpath(__file__)
+sys.dont_write_bytecode = True      # before the import: nothing is cached into the home
+sys.path.append(os.path.join(os.path.dirname(ME), '../../base/plat'))
+import platfile  # noqa: E402
+import platproc  # noqa: E402
+AOS = os.path.join(os.path.dirname(ME), '../../base/cmd/aos')
+THRES_FILE = 'compact_idle_thres'          # X/agent/: below so many tokens of context nothing is done
+SAY_FILE = 'compact_idle_last_say'         # X/agent/: the message of the save round
+RENAMED = {'compact_idle_at': THRES_FILE, 'compact_idle_say': SAY_FILE}      # old names: not read, only warned of
+IDLE, AT = '50m', 50000
+SAY = '''(automatic) You have been idle for {idle}. Right after this round your conversation is compacted to a summary.
+Write down in your own notes, where you keep them: where you are, what is next, and what is not in any file yet. If nothing is missing, change nothing.
+Start nothing new and send no letters. Answer in one line.'''
+
+
+def req(x, *words, text=''):
+    """-> (exit code, stdout) of the request to X."""
+    p = subprocess.run(platproc.argv_of(AOS, ['req', x, *words]), input=text, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors='replace')
+    return p.returncode, p.stdout.strip()
+
+
+def setting(x, name, default):
+    try:
+        with open(f'{x}/agent/{name}', encoding='utf-8') as fh:
+            return fh.read().strip() or default
+    except OSError:
+        return default
+
+
+def idle_of(x):
+    """-> (the time as written, in seconds)."""
+    text = setting(x, 'compact_idle', IDLE).split('\n')[0].strip()
+    m = re.fullmatch(r'([1-9][0-9]*)([smhd]?)', text)
+    return text, int(m[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[m[2]] if m else 0
+
+
+@contextlib.contextmanager
+def note(x):
+    """Our file as a dict, held against the other calls of this program (the hook of a round that is over before its id is written waits here)."""
+    with open(f'{x}/agent/compact_idle.json', 'a+', encoding='utf-8') as fh:
+        platfile.lock(fh)      # let go when fh is closed, after what is written below has reached the file
+        fh.seek(0)
+        try:
+            d = json.loads(fh.read())
+        except ValueError:
+            d = {}
+        d = d if isinstance(d, dict) else {}
+        yield d
+        fh.truncate(0)
+        fh.write(json.dumps(d, ensure_ascii=False) + '\n')
+
+
+def timer(x, after, *words):
+    req(x, 'agent', 'timer', 'rm', 'compact-idle')
+    return req(x, 'agent', 'timer', 'add', '--name', 'compact-idle', '--after', after, '-t', '600', '--', ME, *words, x)
+
+
+def hook(save):
+    try:
+        e = json.load(sys.stdin)
+    except ValueError:
+        return
+    x = e.get('agent')
+    if not x or not os.path.isdir(f'{x}/agent'):
+        return
+    with note(x) as d:
+        d.pop('warning', None)      # its own key: "last" is written over every time
+        old = [f'agent/{was} is no longer read: rename it to agent/{now}' for was, now in RENAMED.items() if os.path.lexists(f'{x}/agent/{was}')]
+        if old:
+            d['warning'] = '; '.join(old)
+        mine = d.pop('id', None)
+        if mine and e.get('ids') == [mine] and not e.get('pending'):      # only our own message was answered: nobody woke X
+            d['saved'] = mine
+            timer(x, '1', '--compact')
+            return
+        d.pop('saved', None)
+        text, secs = idle_of(x)
+        rc, out = timer(x, text, *save, '--due', f'{time.time() + secs:.0f}')
+        if rc:
+            d['last'] = f'no timer: {out}'
+
+
+def why_not(x, due):
+    """Why X is left alone, or ''."""
+    secs, late = idle_of(x)[1], time.time() - due
+    if late > max(5, secs / 10):      # the machine slept, or X was down: the cache may be gone, and reading it all again is what this avoids
+        return f'{late:.0f} s late'
+    if 'compact_idle' not in req(x, 'agent', 'hook', 'done', 'ls', '-l')[1]:
+        return 'the hook was taken off'
+    status = req(x, 'agent', 'status')[1]
+    if status.split('\n')[0] != 'idle' or '\nbackground: ' in status:      # an eca's CLI may stay with work of its own in it
+        return 'not idle'
+    if req(x, 'agent', 'compact', '--who')[1] not in ('cli', 'agent'):
+        return 'a new conversation every round'
+    if re.search(r'^screen: (?!closed)', req(x, 'eca', 'peek', 'status')[1], re.M):
+        return 'the screen is open'
+    try:
+        last = json.loads(req(x, 'agent', 'tokens', '-j')[1])['last'] or {}
+        size, least = last.get('ctx', last.get('in', 0)), int(setting(x, THRES_FILE, AT))
+    except (ValueError, KeyError, TypeError) as e:
+        return f'size not known ({e})'
+    return f'{size} tokens, under {least}' if size < least else ''
+
+
+def main(argv):
+    save = [a for a in argv if a == '--no-save']
+    argv = [a for a in argv if a != '--no-save']
+    if not argv:
+        return hook(save)
+    x = argv[-1]
+    if argv[0] == '--compact':
+        with note(x) as d:
+            ok = d.pop('saved', None) and req(x, 'agent', 'status')[1].split('\n')[0] == 'idle'
+            d.update(at=time.strftime('%FT%TZ', time.gmtime()), last='compacting' if ok else 'woken before the compact')
+        if ok:      # not under the lock: a message that comes now is answered after it, and that round's hook must not wait for long
+            rc, out = req(x, 'agent', 'compact')
+            with note(x) as d:
+                d['last'] = out or f'compact: exit {rc}'
+        return None
+    why = why_not(x, float(argv[1]))
+    with note(x) as d:
+        d.update(at=time.strftime('%FT%TZ', time.gmtime()), last=f'nothing done: {why}' if why else 'asked to save')
+        if why:
+            return None
+        if save:
+            d['saved'] = 'none'
+        else:
+            rc, out = req(x, 'agent', 'say', '--queue', text=setting(x, SAY_FILE, SAY).replace('{idle}', idle_of(x)[0]))
+            d.update({'id': out.split('\n')[-1]} if rc == 0 else {'last': f'could not be asked to save: {out}'})
+    return main(['--compact', x]) if save else None
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

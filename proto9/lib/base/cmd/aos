@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+# aos dispatches the seven operations, req, call, which, and help, or enters interactive mode when run bare on a terminal.
+# The operations: aos_ops; req: aos_req; call: aos_call; which: aos_which; help: aos_helpobj;
+# the subcommand list: aos_subcmd.
+import os
+import sys
+
+sys.dont_write_bytecode = True
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_aspect
+import aos_call
+import aos_helpobj
+import aos_mt
+import aos_ops
+import aos_req
+import aos_waitnote
+import aos_which
+from aos_subcmd import HELP
+from aos_wire import one_line
+import platpath  # noqa: E402
+
+OPWORDS = aos_which.OPWORDS
+
+
+def say(s, first=''):
+    sys.stdout.flush()
+    sys.stderr.write(first + 'aos: ' + s + '\n')
+    sys.stderr.flush()
+
+
+_said = set()
+
+
+def warn(s):
+    """A meta written wrong (aos_mt.warn): one line on stderr, each line once a run; the return code does not change."""
+    if s not in _said:
+        _said.add(s)
+        say('warning: ' + one_line(s))
+
+
+def usage(why=None, rc=2):
+    """The help lines: on stdout with exit 0 when asked for, on stderr after why when the subcommand is missing or
+    unknown (exit 2; misuse for the rest). A bare aos on a terminal is the interactive mode (aos-spec/base/cmd/shell)."""
+    if why:
+        say(why)
+    f = sys.stdout if rc == 0 else sys.stderr
+    f.write(''.join('%s\t%s\n' % h for h in HELP))
+    f.flush()
+    return rc
+
+
+def misuse(why):
+    """A subcommand known but used wrong ("Its own output and exit code" in aos-spec/base/cmd): one line on stderr, exit 2; the
+    help lines are for no subcommand or an unknown one only."""
+    say(why)
+    return 2
+
+
+def do_help(args, env):
+    """aos help [SUBCOMMAND | X [WORDS...]]: alone, this list; a word without / that is a subcommand, its line (an object
+    of that name is written ./name); else what X takes, asked of both sides (aos_helpobj; plan help-plan-1216)."""
+    if not args:
+        return usage(rc=0)
+    row = [h for h in HELP if h[0] == args[0]] if platpath.is_name(args[0]) else []
+    if row:
+        if args[1:]:
+            return misuse('help %s: a subcommand takes no more words here (an object named so: aos help ./%s)'
+                         % (args[0], args[0]))
+        print('%s\t%s' % row[0])
+        return 0
+    if check_mtpp(env):
+        return 2
+    rc = aos_helpobj.main(args[0], args[1:], env, say)
+    h = aos_aspect.hint('help', args[0], args[1:])      # an aspect folder: one last line, the call with its name
+    if h:
+        say(h)
+    return rc
+
+
+def excepthook(kind, e, tb):
+    if issubclass(kind, KeyboardInterrupt):
+        os._exit(130)
+    if issubclass(kind, BrokenPipeError):
+        os._exit(141)
+    say('%s: %s' % (kind.__name__, one_line(str(e))))
+    os._exit(1)
+
+
+sys.excepthook = excepthook
+
+
+def check_mtpp(env):
+    """The one place a refused AOS_MTPP segment is said (rc 2), for every operation and for which."""
+    try:
+        aos_mt.prefixes(env)
+    except aos_mt.MtppError as e:
+        say('%s; nothing done' % aos_mt.mtpp_msg(e.segment))
+        return 2
+    return 0
+
+
+def do_req(args):
+    """aos req X [WORDS...]."""
+    if not args:
+        return misuse('req needs X')
+    if not args[0]:
+        return misuse('req: X is empty; nothing sent (write . for the current folder)')
+    for i, a in enumerate(args[1:], 1):     # bytes that are not UTF-8 arrive as lone surrogates; the request line is UTF-8
+        try:
+            a.encode()
+        except UnicodeEncodeError:
+            say('req: argument %d is not valid UTF-8; nothing sent' % i)
+            return 2
+    noted = []
+
+    def note(s, first=''):      # only "takes no requests now" (127) is said with a 127; a reply's own 127 says nothing here
+        noted.append(s)
+        say(s, first)
+    wait = aos_waitnote.ask(args[0], args[1:]) if args[1:3] == ['agent', 'ask'] else None      # on a terminal: what it waits for
+    rc = aos_req.print_reply(args[0], args[1:], note=note, first=wait and wait.stop, in_file=wait and wait.stdin)
+    h = aos_aspect.hint('req', args[0], args[1:]) if rc == 127 and noted else None
+    if h:
+        say(h)
+    os._exit(rc)     # do not wait for the stdin pump (it may sit on a terminal)
+
+
+def do_call(args, env):
+    """aos call X [WORDS...] ("aos call" in aos-spec/base/cmd/req): aos_call -- only one side answers, that side; both, exit 2."""
+    if not args:
+        return misuse('call needs X')
+    if not args[0]:
+        return misuse('call: X is empty; nothing sent or run (write . for the current folder)')
+    return check_mtpp(env) or aos_call.main(args, env, say, do_req)
+
+
+def main(argv):
+    env = dict(os.environ)
+    aos_mt.warn = warn
+    if not argv:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            import aos_shell
+            aos_shell.enter()
+        return usage('no subcommand')
+    w, args = argv[0], argv[1:]
+    if w in ('-h', '--help'):
+        return usage(rc=0)
+    if w == 'help':
+        return do_help(args, env)
+    if w == 'req':
+        return do_req(args)
+    if w == 'call':
+        return do_call(args, env)
+    if w == 'which':
+        return aos_which.main(args, env, say, check_mtpp)
+    if w in OPWORDS:
+        rc = check_mtpp(env)
+        return rc or aos_ops.main(w, args, env)
+    return usage('unknown subcommand: ' + w)
+
+
+if __name__ == '__main__':
+    rc = main(sys.argv[1:])
+    sys.stdout.flush()
+    sys.exit(rc or 0)

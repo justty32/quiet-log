@@ -1,0 +1,16 @@
+{"use_way": "stdin",
+  "_note": "Runs only with --test, on children it starts and removes. 0: the probe, kernel ls exits 0. Then one script per page: as-kernel, ls end facts, exec flags, log, main-detail (has main too), registry, rename, stopped exec (has rm --mv too), limit, use (costs/use).",
+  "requires": [
+    {"argv": ["aos", "req", {"$env": "AOS_OBJ"}, "kernel", "ls"]},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/as-kernel.sh"}], "timeout_ms": 15000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/endfacts.sh"}], "timeout_ms": 12000},
+    {"argv": [{"$env": "AOS_SPEC", "$path": "test/exec.sh"}], "timeout_ms": 20000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/log.sh"}], "timeout_ms": 12000},
+    {"argv": [{"$env": "AOS_SPEC", "$path": "test/main-detail.sh"}], "timeout_ms": 30000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/registry.sh"}], "timeout_ms": 12000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/rename.sh"}], "timeout_ms": 12000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/stopped.sh"}], "timeout_ms": 12000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/limit.sh"}], "timeout_ms": 12000},
+    {"argv": ["bash", {"$env": "AOS_SPEC", "$path": "test/use.sh"}], "timeout_ms": 12000}
+  ]
+}

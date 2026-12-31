@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+# json_get/.exec: the value at FILE#/POINTER of a JSON or .md file as one line of JSON (the logic is in lib/aos_tool/jsondoc.py).
+import os, sys
+sys.dont_write_bytecode = True                  # no __pycache__ in the tool folder or lib/ (nothing is written in $AOS_HOME)
+HERE = os.path.dirname(os.path.realpath(__file__))
+LIB = HERE                                      # the first folder upward with lib/aos_tool/: proto9/tool/lib in the repo, $AOS_HOME/lib when installed
+while LIB != os.path.dirname(LIB) and not os.path.isfile(os.path.join(LIB, "lib", "aos_tool", "__init__.py")):
+    LIB = os.path.dirname(LIB)
+sys.path.insert(0, os.path.join(LIB, "lib"))
+try:
+    from aos_tool import jsondoc  # noqa: E402
+except ModuleNotFoundError as e:
+    if e.name != "aos_tool":
+        raise
+    print("json_get: error: ModuleMissing no lib/aos_tool/ in any folder above this tool (%s)" % HERE)
+    sys.exit(1)
+jsondoc.main("get", HERE)

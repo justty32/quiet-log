@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# res-run: run a command while holding a place of a resource: res-run <R> <name>[=<amount>] --from <who> [--note <text>] [--nowait] -- <command...>
+# It waits in line at the resource kernel R ("take" in aos-spec/proc/res), runs the command, and gives the place back when the command
+# ends. Its exit code is the command's; 75: not now (nothing free with --nowait, or R stops); 125: R gave none; 126, 127 as a shell says.
+# The connection is its own, not that of an "aos req" beside it, which would live on, and hold the place, when we are killed. The command
+# has the connection too: if we are killed outright, the place is given back once the command ends, not while it still runs.
+import os, signal, socket, subprocess, sys
+
+_L = os.path.dirname(os.path.realpath(__file__))      # up to the folder holding base/aos_path.py (lib/)
+while _L != os.path.dirname(_L) and not os.path.isfile(os.path.join(_L, 'base', 'aos_path.py')):
+    _L = os.path.dirname(_L)
+sys.dont_write_bytecode = True  # nothing is cached into the home
+sys.path.insert(0, os.path.join(_L, 'base'))
+import aos_path  # noqa: E402,F401
+import aos_req  # noqa: E402
+import platchan  # noqa: E402
+from aos_plain import plain  # noqa: E402
+from aos_sock import NotOk, connect  # noqa: E402
+from aos_wire import Unframe, argv_line  # noqa: E402
+from resbase import DOMAIN, NOT_NOW, PLACE_RE  # noqa: E402
+
+USAGE = 'usage: res-run <R> <name>[=<amount>] --from <who> [--note <text>] [--nowait] -- <command...>'
+TRY_LATER, NO_PLACE, CANNOT_RUN, NOT_FOUND = 75, 125, 126, 127
+ENDS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT}
+WATCHED = ENDS | {signal.SIGCHLD}
+FROM_TTY = 0x80        # si_code SI_KERNEL: a signal the terminal sent to its whole foreground group, the command too
+
+
+def say(text):
+    sys.stderr.write(f'res-run: {text}\n')
+
+
+def take(R, words):
+    """-> (the connection that holds the place, None, ''), or (None, R's exit code, None when it gave no whole answer, what it said)."""
+    t = aos_req.find(R)
+    if t is None or t[0] != 'sock':
+        return None, None, f'{R} takes no requests now (no .sock there)'
+    got, c = [], None
+    u = Unframe(got.append)
+    try:
+        c = connect(t[1])
+        c.sendall(argv_line([DOMAIN, 'take', *words]))
+        c.shutdown(socket.SHUT_WR)
+        while b := c.recv(65536):
+            u.feed(b)
+            first, whole, _ = b''.join(got).decode('utf-8', 'replace').partition('\n')
+            if whole and PLACE_RE.match(first):
+                return c, None, ''
+    except (OSError, NotOk, ValueError) as e:
+        why = f'cannot reach {R}: {e}'
+    else:
+        why = plain(b''.join(got).decode('utf-8', 'replace')).strip() or f'{R} closed the connection without an answer'
+    if c is not None:
+        c.close()
+    return None, u.end()[0], why
+
+
+def run(command, c):
+    """The command's exit code (128+N when a signal N ended it); the ending signals go on to it: it decides, we stay until it is gone."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, WATCHED)
+    c.set_inheritable(True)
+    try:
+        child = subprocess.Popen(command, close_fds=False, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, WATCHED))
+    except OSError as e:
+        say(f'{command[0]}: {e.strerror}')
+        return NOT_FOUND if isinstance(e, FileNotFoundError) else CANNOT_RUN
+    while child.poll() is None:
+        info = signal.sigtimedwait(WATCHED, 0.5)
+        if info and info.si_signo in ENDS and (info.si_signo in (signal.SIGTERM, signal.SIGHUP) or info.si_code != FROM_TTY):
+            child.send_signal(info.si_signo)
+    return 128 - child.returncode if child.returncode < 0 else child.returncode
+
+
+def main(argv):
+    if argv == ['help']:
+        print(USAGE)
+        return 0
+    at = argv.index('--') if '--' in argv else len(argv)
+    ask, command = argv[:at], argv[at + 1:]
+    if len(ask) < 2 or not command:
+        print(USAGE, file=sys.stderr)
+        return NO_PLACE
+    try:
+        c, rc, why = take(ask[0], ask[1:])
+    except KeyboardInterrupt:      # it waited: nothing started, nothing held
+        return 128 + signal.SIGINT
+    if c is None:
+        say(why)
+        return TRY_LATER if rc == NOT_NOW else NO_PLACE
+    try:
+        return run(command, c)
+    finally:      # for all who have it, also what the command left running
+        try:
+            platchan.give_up(c)
+        except OSError:      # R is gone already
+            pass
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,10 @@
+{
+  "use_way": "stdin",
+  "_note": "Runs only with --test: adds a real timer, checks its name and its line in ls, waits for it to fire, and removes it; then one that cannot be run: warned, kept in ls (late.sh).",
+  "requires": [
+    {
+      "argv": [{"$env": "AOS_SPEC", "$path": "test/late.sh"}],
+      "timeout_ms": 8000
+    }
+  ]
+}

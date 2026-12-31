@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# layout-check: notes what in a root's top level is off the recommended layout ("Wrap the endpoint's top level" in aos-spec/base/req/top).
+# A recommendation: a root laid out otherwise is not wrong, layout-check only notes it. `aos-layout-check ROOT...`: the recommended top
+# level of a root holds only the request format's entries (.sock .in .out .exec .aosm .decl and the metatable files .stat .ls
+# .read .write .create .remove .wstat) and the proc's (state log src; status, ctl, cwd laid out as files or folders; logs and a
+# log with an extension, "Logs of subdomains" in aos-spec/proc/log); everything else is recommended to go in a domain folder
+# X/<domain>/. Also looks at the roots of the procs a kernel keeps (X/kernel/procs/<id>, real folders; an added one is a link
+# and not ours to look at). Prints one "note: ..." line per entry off the recommended layout and still exits 0; all as
+# recommended: prints "ok", exits 0; 2 = usage or a root that is not there.
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import aos_path  # noqa: E402  (puts the module folders on the path)
+from aos_use import USE_DIR  # noqa: E402
+
+CALL = ('.sock', '.in', '.out', '.exec', '.aosm', '.decl', '.stat', '.ls', '.read', '.write', '.create', '.remove', '.wstat')     # request format + metatable files
+PROC = ('state', 'log', 'src', 'status', 'ctl', 'cwd', 'logs', USE_DIR)     # recommended + "Logs of subdomains" in aos-spec/proc/log
+EXT = ('meta.json',)    # X's own ext list ("The list in the instance" in aos-spec/base/ext)
+
+
+def proc_name(n):
+    return n in PROC or (n.startswith('log.') and len(n) > 4)
+
+
+def check(root, notes):
+    if not os.path.isdir(root):      # a root that is itself a file (an executable, a socket) has no top level to check
+        return
+    for n in sorted(os.listdir(root)):
+        p = os.path.join(root, n)
+        if n in CALL or n in EXT or proc_name(n):
+            continue
+        if os.path.isdir(p) and not os.path.islink(p):
+            continue                 # a domain folder: X/<domain>/
+        kind = 'a link' if os.path.islink(p) else 'a folder' if os.path.isdir(p) else 'a file'
+        notes.append(f'note: {p}: {kind} at the top level of {root}; the recommended layout keeps only {" ".join(CALL)} '
+                     f'(call format), {" ".join(PROC)} (proc), {" ".join(EXT)} (ext) and domain folders there: it is best moved into {root}/<domain>/ '
+                     f'("Wrap the endpoint\'s top level" in aos-spec/base/req/top; a recommendation, not an error)')
+    pd = os.path.join(root, 'kernel', 'procs')
+    if os.path.isdir(pd):
+        for n in sorted(os.listdir(pd)):
+            p = os.path.join(pd, n)
+            if os.path.isdir(p) and not os.path.islink(p):
+                check(p, notes)
+
+
+if len(sys.argv) < 2 or sys.argv[1] in ('-h', '--help'):
+    print('error: usage: aos-layout-check ROOT...   (notes what is off the layout recommended by "Wrap the endpoint\'s top level" in aos-spec/base/req/top, '
+          'one "note:" line each, or prints "ok"; exits 0 either way)')
+    sys.exit(2)
+notes = []
+for r in sys.argv[1:]:
+    if not os.path.lexists(r):
+        print(f'error: aos-layout-check: {r} is not there')
+        sys.exit(2)
+    check(os.path.abspath(r), notes)
+sys.stdout.write(''.join(x + '\n' for x in notes) or 'ok\n')
+sys.exit(0)
