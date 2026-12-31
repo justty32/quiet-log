@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- quiet-log's page: one real week of log events as coloured cells, what it cost and what it missed; made from the run's own records, holds no log text. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>quiet-log: a small model that hands its job to rules</title>
+<title>quiet-log: a small model reads your computer's warnings for you</title>
 <style>
 :root{color-scheme:light;--bg:#fbfbfa;--card:#fff;--ink:#191919;--soft:#5f5f5c;--line:#e2e2de;--rule:#dcdcd6;--model:#2a78d6;--call:#e34948;--held:#eda100;--code:#f2f2ef}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#131313;--card:#191919;--ink:#efefef;--soft:#a5a5a0;--line:#333330;--rule:#363633;--model:#3987e5;--call:#e66767;--held:#f2c14e;--code:#212120}}
@@ -34,35 +34,54 @@ pre{background:var(--code);border-radius:6px;padding:14px 16px;margin:0;font:14p
 ul{padding-left:20px;max-width:68ch}li{margin-bottom:8px}
 .term{font-size:12.5px;line-height:1.4;white-space:pre;margin-bottom:10px}#out{height:17em;overflow:auto}#at{flex:1;min-width:160px;accent-color:var(--model)}
 summary{cursor:pointer;color:var(--soft);font-size:15px;margin-top:20px}
+h1+p{font-size:20px}
+.ex{width:100%;margin-top:16px}.ex th,.ex td{text-align:left;vertical-align:top;padding:12px 18px 12px 0}.ex code{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}.ex .call{color:var(--call);font-weight:600}
+.big{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin:20px 0}.big b{display:block;font-size:clamp(30px,6vw,52px);line-height:1.1;font-weight:650;letter-spacing:-.02em}
 footer{margin-top:72px;padding-top:20px;border-top:1px solid var(--line)}
-@media(max-width:760px){main{padding:40px 16px 56px}.batch{grid-template-columns:1fr;gap:6px}.batch div{display:flex;gap:10px;align-items:baseline}.three{grid-template-columns:1fr}.ver{grid-template-columns:1fr;gap:14px}button{margin-left:0}}
+@media(max-width:760px){.ex,.ex tbody,.ex tr,.ex td{display:block}.ex tr:first-child{display:none}.ex td{border:0;padding:0 0 4px}.ex tr{border-top:1px solid var(--line);padding:12px 0}.big{gap:12px}main{padding:40px 16px 56px}.batch{grid-template-columns:1fr;gap:6px}.batch div{display:flex;gap:10px;align-items:baseline}.three{grid-template-columns:1fr}.ver{grid-template-columns:1fr;gap:14px}button{margin-left:0}}
 </style></head><body><main>
 
-<h1>8,591 log events. The model looked at 211.</h1>
-<p>quiet-log lets a small local model read your Linux log. Once the model has judged a kind of line, a plain rule takes that kind over. You are called only for what may be serious, at most once an hour for the same rule, and it never asks you anything.</p>
-<p class="soft">Below is one real week of warnings on one desktop, judged by gemma 4 12B on one graphics card. Each square is one event, oldest first. It is the first of three runs.</p>
+<h1>My computer writes thousands of warnings a week. A small model reads them for me.</h1>
+<p>Almost all of them are harmless. A few mean that a disk is dying or that the memory ran out, and nobody finds those by reading everything.</p>
+<p>quiet-log gives the reading to a small AI model on your own machine. It calls you only when a line looks serious. And each kind of line it has judged becomes a plain rule, so the model itself has less and less to do.</p>
+
+<h2>How it works</h2>
+<p>Four example lines, made up:</p>
+<table class="ex"><tr><th>A line in the log</th><th>Who decides</th><th>What you notice</th></tr>
+<tr><td><code>bluetoothd: Failed to set mode</code></td><td>New kind of line, so the model reads it: harmless. That becomes a rule.</td><td>You hear nothing.</td></tr>
+<tr><td><code>bluetoothd: Failed to set mode</code><br><span class="small soft">the next day, and every day after</span></td><td>The rule knows it. The model is not asked.</td><td>You hear nothing.</td></tr>
+<tr><td><code>smartd: Device /dev/sdb, 24 unreadable sectors</code></td><td>New kind of line, so the model reads it: serious. That becomes a rule too.</td><td class="call">You are called.</td></tr>
+<tr><td><code>smartd: Device /dev/sdb, 25 unreadable sectors</code><br><span class="small soft">ten minutes later</span></td><td>The rule knows it, and it has just called you.</td><td>You hear nothing now. The next call says how many were held back.</td></tr></table>
+
+<h2>One real week on my desktop</h2>
+<div class="big"><div><b>8,591</b>warnings in the log</div><div><b>211</b>the model had to read</div><div><b>12</b>times it called me</div></div>
+<p>Two of the twelve were real trouble: the whole computer had run out of memory. The other ten I could mostly have done without.</p>
+<p>I ran the same week three times from zero, and it called me 12, 9 and 18 times. My goal was at most 12, so the third run failed it. It also misses things: in a test with 15 made-up dangers it caught 12 to 14. <b>Do not make it your only alarm.</b></p>
+<p class="soft">Each square below is one warning of the first run, oldest first. The model was gemma 4 12B on one graphics card.</p>
 
 <div class="bar"><span class="key"><i style="background:var(--rule)"></i>a rule knew it</span><span class="key"><i style="background:var(--model)"></i>the model looked</span><span class="key"><i style="background:var(--call)"></i>it called me</span><span class="key"><i style="background:var(--held)"></i>held back: same rule, same hour</span><button id="play">Replay the week</button></div>
 <div id="strip"></div>
 <div id="tip" role="status"></div>
 
-<h2>The model works less. It does not get smarter.</h2>
+<details><summary>What it called me for, and what it kept quiet</summary>
+<p>Twice that week the whole computer ran out of memory. It called me right away both times, in all three runs. In the run above it was <b>unsure</b> both times: its three answers did not agree, and unsure means one call.</p>
+<p>The other ten calls I could mostly have done without. Seven were systemd reporting that something had been stopped for using too much memory or would not start, at least four of those from tests that filled memory on purpose. One was a crash of LM Studio, and two said the system had run out of file watches.</p>
+<p>I ran the same week three times from zero. It called me <b>12, 9 and 18 times</b>, for 211 looks each time. The target, set before running, was at most 12, so <b>the third run failed it</b>. There the model took the file watch message for serious and made a rule of it, and that message came back all day: seven calls in ten hours, with 99 more held back. Without the one-hour limit, that run would have called me 124 times.</p>
+<p>The rest stayed quiet. In the run above that includes 676 kernel events about a single program hitting its own memory limit, which look almost the same as the two real ones. I have not checked every quiet event.</p>
+</details>
+<details><summary>The week in six parts: the model works less, it does not get smarter</summary>
 <p>The log is cut into six equal batches. The model's share drops after the first one, then goes up and down as new kinds of line appear. The exam score stays about the same: the rules save work, and that is all they do.</p>
 <div class="three">
 <div><h3>Events the model looked at</h3><small class="soft">of about 1,432 in each batch</small><svg id="c1" viewBox="0 0 300 170" role="img"></svg></div>
 <div><h3>Times it called me</h3><small class="soft">12 in the whole week, 7 more held back</small><svg id="c2" viewBox="0 0 300 170" role="img"></svg></div>
 <div><h3>Dangers caught in the exam</h3><small class="soft">of 15, three tries after each batch</small><svg id="c3" viewBox="0 0 300 170" role="img"></svg></div>
 </div>
-<details><summary>The same numbers as a table</summary><div class="scroll"><table id="tab"></table></div></details>
-
-<h2>What it called me for</h2>
-<p>Twice that week the whole computer ran out of memory. It called me right away both times, in all three runs. In the run above it was <b>unsure</b> both times: its three answers did not agree, and unsure means one call.</p>
-<p>The other ten calls I could mostly have done without. Seven were systemd reporting that something had been stopped for using too much memory or would not start, at least four of those from tests that filled memory on purpose. One was a crash of LM Studio, and two said the system had run out of file watches.</p>
-<p>I ran the same week three times from zero. It called me <b>12, 9 and 18 times</b>, for 211 looks each time. The target, set before running, was at most 12, so <b>the third run failed it</b>. There the model took the file watch message for serious and made a rule of it, and that message came back all day: seven calls in ten hours, with 99 more held back. Without the one-hour limit, that run would have called me 124 times.</p>
-<p>The rest stayed quiet. In the run above that includes 676 kernel events about a single program hitting its own memory limit, which look almost the same as the two real ones. I have not checked every quiet event.</p>
+<div class="scroll"><table id="tab"></table></div>
+</details>
 
 <h2>How the program changed</h2>
-<p>It began as an agent doing everything. Versions 0 to 4 really ran on the same 240 events, including the one that got worse. Version 5 ran on the full week.</p>
+<p>At first the model did everything itself. Step by step, ordinary code took over what code can do, and the model kept only the judging. The grey boxes are the program, shortened; the blue bar is how much it asked of the model.</p>
+<p class="soft">Versions 0 to 4 really ran on the same 240 events, including the one that got worse. Version 5 ran on the full week.</p>
 
 <section class="ver"><pre>loop 240 times
   agent.do("read the next event,
@@ -94,9 +113,13 @@ for e in events
 <p class="small soft">Versions 0 to 4 were asked in Chinese, and their exam held only two real dangers, so treat them as a story and not a benchmark. Version 4 was written after seeing that exam. The numbers further up come from the English version and a new exam.</p>
 
 <h2>What it uses while it runs</h2>
-<p>A screen recording of one full week's run, kept as text. It was made later, on the same events: 735 model calls, and it called me 9 times (a first recording, replaced because the count of today's model calls was missing from the picture: 734 and 10). On top is <code>quiet-log top</code>: the model calls running now and those of today, exam included, against the cap of 3,000, how often I was called today against a mark of 12, and how often the program and the model alone were right in the exam. Below is what the run prints. The words of my own log are taken out.</p>
+<p>A recording of one full week's run, about two minutes long. The upper part shows what is being used: model calls, and my attention. The lower part is what the program prints.</p>
 <div class="bar"><small id="when" class="soft"></small><input id="at" type="range" min="0" value="0" aria-label="Moment of the recording"><button id="roll">Play the recording</button></div>
 <pre id="scr" class="term" aria-label="quiet-log top"></pre><pre id="out" class="term" aria-label="quiet-log run"></pre>
+
+<details><summary>About this recording</summary>
+<p>It is kept as text. It was made later, on the same events: 735 model calls, and it called me 9 times (a first recording, replaced because the count of today's model calls was missing from the picture: 734 and 10). On top is <code>quiet-log top</code>: the model calls running now and those of today, exam included, against the cap of 3,000, how often I was called today against a mark of 12, and how often the program and the model alone were right in the exam. Below is what the run prints. The words of my own log are taken out.</p>
+</details>
 
 <h2>Run it on your own log</h2>
 <p>You need Linux with <code>journalctl</code>, Python 3.10 or newer, and a model behind an OpenAI-compatible server such as LM Studio or llama.cpp. With the model already loaded, the whole path took about two minutes here.</p>
@@ -111,12 +134,14 @@ export AOS_HOME=~/aos/home
 <ul>
 <li><b>Is this just a cache?</b> Largely, yes. The week held 215 kinds of event. The model looked at 211 of them, once each. What it adds: three answers must agree before a rule is made, a rule made for many kinds cannot silence a new kind unseen, and there is an exam to see what that costs.</li>
 <li><b>It misses things.</b> On 30 exam lines it caught 12 to 14 of 15 dangers. In an earlier try it missed a file system gone read-only and a stopped fan. Do not make it your only alarm.</li>
+</ul>
+<details><summary>Five more things to know</summary><ul>
 <li><b>The exam tests the model, not the rules.</b> None of its 30 lines matched a learned rule. The model alone, asked once per line, got 27 of 30 in each of three tries; the whole program got 27, 28 and 28. The AI agent that wrote most of the code also wrote the exam and its answers.</li>
 <li><b>"Unsure" calls once.</b> If the same unclear danger comes back, it stays quiet. The second memory event could be called only because its first line was different.</li>
 <li><b>Held back can mean late.</b> A new danger that falls under a rule which has just called is only named in that rule's next call. In this week that was once eight hours later.</li>
 <li><b>One computer, one week, one model.</b> Your numbers will differ.</li>
 <li><b>Others do this too.</b> LogLlama, LogWhisperer and llmon also put a local model on your logs. The part shown here is the model being used less and less, with the count.</li>
-</ul>
+</ul></details>
 
 <h2>What is underneath</h2>
 <p>The model runs as a node in <b>aos</b>, a small framework where every running thing is a folder and you talk to it with one command. For this demo aos queues the calls four at a time, books each one under a name, and refuses the run its 3,001st call. (A bug kept that cap from working in the three measured runs. It is fixed; they made at most 766 calls, so their numbers stand.)</p>
